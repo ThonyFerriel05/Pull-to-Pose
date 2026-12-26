@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos
+from . import cuerpo as C, puente, dedos, reparto
 from .arrastre import Arrastre, MIEMBROS
 from .natural import Natural
 
@@ -404,8 +404,11 @@ class POSAR_OT_jalar(bpy.types.Operator):
             if not self.movio:
                 return self.cerrar(context, {"CANCELLED"})
             self.a.terminar()
+            n, cuadro = context.window_manager.pull_to_pose.vecinos, context.scene.frame_current
+            antes = reparto.preparar(arm, C.CUERPO, cuadro, n)
             puente.escribir(arm, self.a)
-            puente.clavar(arm, context.scene.frame_current)
+            puente.clavar(arm, cuadro)
+            reparto.repartir_cuerpo(arm, self.a, antes, cuadro, n)
             return self.cerrar(context, {"FINISHED"})
         if event.type == "TIMER" and self.movio and not self.a.quieto and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
             self.ticks += 1
@@ -445,9 +448,12 @@ class POSAR_OT_dedos(bpy.types.Operator):
             bpy.ops.ed.undo_push(message="Antes de posar")
             E.cuadro = cuadro
             arm = personaje()
-        for n, q in dedos.calcular(arm, self.lado, self.forma).items():
+        giros, vecinos = dedos.calcular(arm, self.lado, self.forma), context.window_manager.pull_to_pose.vecinos
+        antes = reparto.preparar(arm, list(giros), cuadro, vecinos)
+        for n, q in giros.items():
             puente.poner_giro(arm.pose.bones[n], q)
             puente.clave_giro(arm.pose.bones[n], cuadro)
+        reparto.repartir_giros(arm, giros, antes, cuadro, vecinos)
         refrescar()
         return {"FINISHED"}
 
@@ -462,6 +468,10 @@ class PosarAjustes(bpy.types.PropertyGroup):
     hand_r: bpy.props.BoolProperty(name="Mano derecha", default=False, update=al_cambiar)
     foot_l: bpy.props.BoolProperty(name="Pie izquierdo", default=True, update=al_cambiar)
     foot_r: bpy.props.BoolProperty(name="Pie derecho", default=True, update=al_cambiar)
+    vecinos: bpy.props.IntProperty(
+        name="Cuadros a cada lado", default=5, min=0, max=60,
+        description="Reparte cada arreglo en las claves vecinas, cada vez mas suave, para que no se note un salto. "
+                    "En 0 cambia solo el cuadro actual")
 
 
 class POSAR_PT_panel(bpy.types.Panel):
@@ -480,6 +490,9 @@ class POSAR_PT_panel(bpy.types.Panel):
             g = c.grid_flow(columns=2, row_major=True, even_columns=True)
             for m in ("hand_r", "hand_l", "foot_r", "foot_l"):
                 g.prop(p, m, toggle=True)
+            c.separator()
+            c.label(text="Repartir el arreglo:" if p.vecinos else "Repartir: no, solo este cuadro")
+            c.prop(p, "vecinos")
             for lado, texto in (("r", "Dedos de la mano derecha:"), ("l", "Dedos de la mano izquierda:")):
                 c.separator()
                 c.label(text=texto)
