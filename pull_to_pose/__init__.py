@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto
+from . import cuerpo as C, puente, dedos, reparto, choque
 from .arrastre import Arrastre, MIEMBROS
 from .natural import Natural
 
@@ -53,6 +53,17 @@ def buscar_esqueleto(context):
     if o and o.type != "ARMATURE":
         o = o.find_armature() or o.parent
     return o if o and o.type == "ARMATURE" else None
+
+
+def rival(context):
+    """El otro personaje, si hay uno elegido y se puede empujar."""
+    o, a = context.scene.pull_to_pose_rival, personaje()
+    sirve = o and a and o != a and o.type == "ARMATURE" and o.visible_get() and context.window_manager.pull_to_pose.empujar and choque.rival_de(o).hay
+    return o if sirve else None
+
+
+def otros(arm):
+    return [o for o in bpy.context.view_layer.objects if o.type == "ARMATURE" and o != arm and o.visible_get() and choque.mallas(o)]
 
 
 def fijos(arm):
@@ -277,6 +288,10 @@ class POSAR_OT_modo(bpy.types.Operator):
         if context.mode not in {"OBJECT", "POSE"}:
             bpy.ops.object.mode_set(mode="OBJECT")
         E.activo, E.arm = True, arm.name
+        sc = context.scene
+        if sc.pull_to_pose_rival in (None, arm):        # si hay un solo personaje mas, es ese
+            o = otros(arm)
+            sc.pull_to_pose_rival = o[0] if len(o) == 1 else None
         E.elegido = E.sobre = E.jalando = E.cuadro = None
         E.dibujo = bpy.types.SpaceView3D.draw_handler_add(dibujar, (), "WINDOW", "POST_PIXEL")
         refrescar()
@@ -356,6 +371,8 @@ class POSAR_OT_jalar(bpy.types.Operator):
         self.antes = puente.copia(arm)
         self.a = Arrastre(arm, hueso, local, fijos(arm), girar=tipo == "aro", natural=E.natural)
         self.p0 = arm.matrix_world @ Vector(self.a.p0)
+        otro = rival(context)
+        self.choque = choque.Choque(arm, otro, self.a.e, context.scene.frame_current) if otro else None
         self.reloj = context.window_manager.event_timer_add(1 / 60, window=context.window)
         self.region, self.area = context.region, context.area
         self.rv3d = context.region_data
@@ -389,6 +406,9 @@ class POSAR_OT_jalar(bpy.types.Operator):
             return self.cerrar(context, {"CANCELLED"})
         if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             puente.restaurar(arm, self.antes)
+            otro = self.otro()
+            if otro:
+                self.choque.cancelar(otro)
             return self.cerrar(context, {"CANCELLED"})
         if event.type in {"MOUSEMOVE", "LEFTMOUSE"}:
             xy = Vector((event.mouse_x - self.region.x, event.mouse_y - self.region.y))
@@ -397,7 +417,7 @@ class POSAR_OT_jalar(bpy.types.Operator):
                     self.movio = True
                     self.ticks = 0
                     self.pedir(arm, xy)
-                    puente.escribir(arm, self.a)
+                    self.mostrar(arm)
                     self.ultimo = time.perf_counter()
                     self.area.tag_redraw()
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
@@ -406,18 +426,32 @@ class POSAR_OT_jalar(bpy.types.Operator):
             self.a.terminar()
             n, cuadro = context.window_manager.pull_to_pose.vecinos, context.scene.frame_current
             antes = reparto.preparar(arm, C.CUERPO, cuadro, n)
-            puente.escribir(arm, self.a)
+            self.mostrar(arm)
+            otro = self.otro()
+            if otro:
+                self.choque.anotar(arm, otro, n, context.scene)
             puente.clavar(arm, cuadro)
             reparto.repartir_cuerpo(arm, self.a, antes, cuadro, n)
+            if otro:
+                self.choque.soltar(arm, otro, context.window_manager.pull_to_pose.vuelve)
             return self.cerrar(context, {"FINISHED"})
         if event.type == "TIMER" and self.movio and not self.a.quieto and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
             self.ticks += 1
             self.a.seguir()
-            puente.escribir(arm, self.a)
+            self.mostrar(arm)
             if self.eje is None and E.jalando:
                 E.jalando = (arm.matrix_world @ Vector(self.a.s.lugar(self.a.j, self.a.local)), E.jalando[1])
             self.area.tag_redraw()
         return {"RUNNING_MODAL"}
+
+    def otro(self):
+        return bpy.data.objects.get(self.choque.riv) if self.choque else None
+
+    def mostrar(self, arm):
+        puente.escribir(arm, self.a)
+        otro = self.otro()
+        if otro:
+            self.choque.vivo(otro, self.a)
 
     def cerrar(self, context, r):
         context.window_manager.event_timer_remove(self.reloj)
@@ -458,6 +492,24 @@ class POSAR_OT_dedos(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class POSAR_OT_quitar_empuje(bpy.types.Operator):
+    """Quita los empujones y deja la animacion del otro personaje como era"""
+    bl_idname = "posar.quitar_empuje"
+    bl_label = "Quitar los empujones"
+    bl_options = {"UNDO", "INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return E.activo and context.scene.pull_to_pose_rival is not None
+
+    def execute(self, context):
+        n = choque.quitar(context.scene.pull_to_pose_rival)
+        context.scene.frame_set(context.scene.frame_current)
+        self.report({"INFO"}, "Listo: quedo como antes" if n else "No habia empujones")
+        refrescar()
+        return {"FINISHED"} if n else {"CANCELLED"}
+
+
 # ---------------------------------------------------------------- panel
 def al_cambiar(self, context):
     refrescar()
@@ -472,6 +524,12 @@ class PosarAjustes(bpy.types.PropertyGroup):
         name="Cuadros a cada lado", default=5, min=0, max=60,
         description="Reparte cada arreglo en las claves vecinas, cada vez mas suave, para que no se note un salto. "
                     "En 0 cambia solo el cuadro actual")
+    empujar: bpy.props.BoolProperty(
+        name="Empujar al otro", default=True,
+        description="Lo que jalas empuja al otro personaje y le guarda sus propias claves", update=al_cambiar)
+    vuelve: bpy.props.IntProperty(
+        name="Vuelve en (cuadros)", default=14, min=2, max=120,
+        description="Cuanto tarda el otro en volver a su animacion despues del golpe")
 
 
 class POSAR_PT_panel(bpy.types.Panel):
@@ -493,6 +551,12 @@ class POSAR_PT_panel(bpy.types.Panel):
             c.separator()
             c.label(text="Repartir el arreglo:" if p.vecinos else "Repartir: no, solo este cuadro")
             c.prop(p, "vecinos")
+            c.separator()
+            c.prop(p, "empujar")
+            if p.empujar:
+                c.prop(context.scene, "pull_to_pose_rival", text="")
+                c.prop(p, "vuelve")
+                c.operator("posar.quitar_empuje")
             for lado, texto in (("r", "Dedos de la mano derecha:"), ("l", "Dedos de la mano izquierda:")):
                 c.separator()
                 c.label(text=texto)
@@ -507,7 +571,7 @@ def al_abrir(*_):
     apagar()
 
 
-CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedos, POSAR_PT_panel)
+CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedos, POSAR_OT_quitar_empuje, POSAR_PT_panel)
 TECLAS = []
 
 
@@ -520,6 +584,9 @@ def register():
     for c in CLASES:
         bpy.utils.register_class(c)
     bpy.types.WindowManager.pull_to_pose = bpy.props.PointerProperty(type=PosarAjustes)
+    bpy.types.Scene.pull_to_pose_rival = bpy.props.PointerProperty(
+        type=bpy.types.Object, name="Otro personaje", description="A quien empuja tu personaje",
+        poll=lambda s, o: o.type == "ARMATURE" and o.name != E.arm)
     bpy.app.handlers.load_pre.append(al_abrir)
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -537,5 +604,6 @@ def unregister():
     if al_abrir in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(al_abrir)
     del bpy.types.WindowManager.pull_to_pose
+    del bpy.types.Scene.pull_to_pose_rival
     for c in reversed(CLASES):
         bpy.utils.unregister_class(c)

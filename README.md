@@ -19,6 +19,7 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 4. Haz clic en una mano, un pie, la cabeza o la cadera para ver los aros de giro.
 5. Los botones Puño, Abierta y Relajada acomodan los dedos.
 6. **Repartir el arreglo** suaviza cada cambio en los cuadros vecinos que ya tienen clave, para corregir animaciones sin que se note un salto. En 0 cambia solo el cuadro actual.
+7. **Empujar al otro**: si hay otro personaje en la escena, lo que jalas lo empuja y le crea sus propias claves. Solo cuenta lo que entra de más, así que un agarre no se rompe. **Vuelve en** es lo que tarda en regresar a su animación, y **Quitar los empujones** la deja como era.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 
@@ -34,6 +35,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `cuerpo.py`: cálculo de cuerpo entero (IK) en numpy.
 - `natural.py` y `natural.npz`: modelo pequeño entrenado con capturas de movimiento reales, que propone cómo acompaña el resto del cuerpo.
 - `reparto.py`: reparte cada arreglo en los cuadros vecinos.
+- `choque.py`: contacto con el otro personaje, medido sobre su malla, y sus claves.
 - `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
 
 ## Créditos
