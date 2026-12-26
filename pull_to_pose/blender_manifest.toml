@@ -1,0 +1,10 @@
+schema_version = "1.0.0"
+id = "pull_to_pose"
+version = "1.1.0"
+name = "Pull to Pose"
+tagline = "Posa el personaje jalando su cuerpo con el mouse"
+maintainer = "Thony"
+type = "add-on"
+blender_version_min = "5.1.0"
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Animation", "Rigging"]

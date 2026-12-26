@@ -1,0 +1,43 @@
+# Pull to Pose
+
+Jala una mano, un pie, la cadera, el pecho o la cabeza de tu personaje y el resto del cuerpo se acomoda solo. Addon para Blender 5.1, pensado para animaciones de UEFN.
+
+![Cinco poses hechas arrastrando puntos](imagenes/poses.png)
+
+## Instalar
+
+1. Descarga el `.zip` desde **Releases**.
+2. En Blender: Preferencias > Complementos > Instalar desde el disco.
+
+No necesita internet, tarjeta gráfica ni instalar nada más.
+
+## Usar
+
+1. Selecciona el personaje y aprieta **Posar** (tecla N, pestaña "Posar").
+2. Jala un punto o el cuerpo. Al soltar se guarda la clave en el cuadro actual.
+3. El cuadrito junto a cada mano y pie lo fija (lleno) o lo suelta (vacío).
+4. Haz clic en una mano, un pie, la cabeza o la cadera para ver los aros de giro.
+5. Los botones Puño, Abierta y Relajada acomodan los dedos.
+
+Esc cancela el arrastre y Ctrl+Z deshace el último.
+
+## Requisitos
+
+- Blender 5.1 o más nuevo.
+- Un esqueleto con nombres de Unreal: `pelvis`, `spine_01` a `spine_05`, `neck_01`, `neck_02`, `head`, y `clavicle`, `upperarm`, `lowerarm`, `hand`, `thigh`, `calf`, `foot` con `_l` y `_r`.
+
+El addon no agrega huesos ni restricciones y no estira los huesos.
+
+## Cómo funciona
+
+- `cuerpo.py`: cálculo de cuerpo entero (IK) en numpy.
+- `natural.py` y `natural.npz`: modelo pequeño entrenado con capturas de movimiento reales, que propone cómo acompaña el resto del cuerpo.
+- `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
+
+## Créditos
+
+The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.
+
+## Licencia
+
+GPL-3.0-or-later. Ver [LICENSE](LICENSE).

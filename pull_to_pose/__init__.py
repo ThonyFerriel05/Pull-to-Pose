@@ -1,0 +1,528 @@
+"""Pull to Pose: posa el personaje jalando su cuerpo con el mouse."""
+import math
+import time
+import numpy as np
+import bpy
+import gpu
+import blf
+from bpy.app.handlers import persistent
+from bpy_extras import view3d_utils as V
+from gpu_extras.batch import batch_for_shader
+from mathutils import Matrix, Vector
+from . import cuerpo as C, puente, dedos
+from .arrastre import Arrastre, MIEMBROS
+from .natural import Natural
+
+DER, IZQ, MED = (1.0, .62, .12), (.62, .45, 1.0), (.55, .9, .25)
+# nombre: (hueso, fraccion del largo, radio en pixeles, color, se puede girar)
+PUNTOS = {
+    "mano_l": ("hand_l", .7, 10, IZQ, True), "mano_r": ("hand_r", .7, 10, DER, True),
+    "pie_l": ("foot_l", .35, 10, IZQ, True), "pie_r": ("foot_r", .35, 10, DER, True),
+    "cadera": ("pelvis", 0, 12, MED, True), "pecho": ("spine_05", .3, 11, MED, False), "cabeza": ("head", .5, 11, MED, True),
+    "codo_l": ("lowerarm_l", 0, 7, IZQ, False), "codo_r": ("lowerarm_r", 0, 7, DER, False),
+    "rodilla_l": ("calf_l", 0, 7, IZQ, False), "rodilla_r": ("calf_r", 0, 7, DER, False),
+}
+NOMBRE = {"mano_l": "mano izquierda", "mano_r": "mano derecha", "pie_l": "pie izquierdo", "pie_r": "pie derecho",
+          "codo_l": "codo izquierdo", "codo_r": "codo derecho", "rodilla_l": "rodilla izquierda", "rodilla_r": "rodilla derecha"}
+FIJA = {"mano_l": "hand_l", "mano_r": "hand_r", "pie_l": "foot_l", "pie_r": "foot_r"}
+EJES = ((1, .25, .3), (.5, .85, .2), (.25, .55, 1))
+RADIO_ARO = 62
+
+
+class Estado:
+    activo = False
+    arm = ""
+    elegido = None
+    sobre = None            # (tipo, dato) bajo el mouse
+    jalando = None          # (inicio, destino) para dibujar la guia
+    dibujo = None
+    natural = None
+    cuadro = None           # cuadro del ultimo paso de deshacer
+
+
+E = Estado
+
+
+def personaje():
+    o = bpy.data.objects.get(E.arm) if E.activo else None
+    return o if o and o.type == "ARMATURE" and o.visible_get() else None
+
+
+def buscar_esqueleto(context):
+    o = context.object
+    if o and o.type != "ARMATURE":
+        o = o.find_armature() or o.parent
+    return o if o and o.type == "ARMATURE" else None
+
+
+def fijos(arm):
+    return {m: bool(getattr(bpy.context.window_manager.pull_to_pose, m)) for m in MIEMBROS}
+
+
+def lugar(arm, nombre):
+    h, f, *_ = PUNTOS[nombre]
+    pb = arm.pose.bones[h]
+    return arm.matrix_world @ (pb.matrix @ Vector((0, f * pb.bone.length, 0)))
+
+
+def esc(context):
+    return context.preferences.system.ui_scale
+
+
+def tam_pixel(region, rv3d, p):
+    a = V.location_3d_to_region_2d(region, rv3d, p)
+    if a is None:
+        return None
+    b = V.region_2d_to_location_3d(region, rv3d, (a.x + 100, a.y), p)
+    return (b - p).length / 100
+
+
+def aros(context, arm, region, rv3d):
+    """Aros de giro de la parte elegida: [(eje en el mundo, puntos 3D)]."""
+    if E.elegido is None or not PUNTOS[E.elegido][4]:
+        return None, []
+    pb = arm.pose.bones[PUNTOS[E.elegido][0]]
+    p = arm.matrix_world @ pb.head
+    t = tam_pixel(region, rv3d, p)
+    if t is None:
+        return None, []
+    R = (arm.matrix_world.to_3x3() @ pb.matrix.to_3x3()).normalized()
+    r = t * RADIO_ARO * esc(context)
+    res = []
+    for k in range(3):
+        u, v = R.col[(k + 1) % 3], R.col[(k + 2) % 3]
+        res.append((R.col[k].copy(), [p + r * (math.cos(a) * u + math.sin(a) * v) for a in np.linspace(0, 2 * math.pi, 49)]))
+    return p, res
+
+
+def pos_seguro(q, r, s):
+    return Vector((q.x + (r + 9) * s, q.y + (r + 9) * s))
+
+
+def bajo_mouse(context, xy, cuerpo=False):
+    """Que hay bajo el mouse. Primero el seguro, luego los puntos, los aros y al final el cuerpo."""
+    arm = personaje()
+    region, rv3d = context.region, context.region_data
+    if arm is None or rv3d is None:
+        return None
+    m, s = Vector(xy), esc(context)
+    mejor = None
+    for n, (h, f, r, c, g) in PUNTOS.items():
+        q = V.location_3d_to_region_2d(region, rv3d, lugar(arm, n))
+        if q is None:
+            continue
+        d = (q - m).length
+        if n in FIJA and (pos_seguro(q, r, s) - m).length < 8 * s and d > r * .8 * s:
+            return ("seguro", n)
+        if d < (r + 7) * s:
+            # si se superponen, gana el que esta mas cerca de la camara
+            hondo = -(rv3d.view_matrix @ lugar(arm, n)).z
+            d = (round(max(d - r * s * .5, 0) / (5 * s)), hondo)
+            if mejor is None or d < mejor[0]:
+                mejor = (d, n)
+    if mejor:
+        return ("punto", mejor[1])
+    _, ar = aros(context, arm, region, rv3d)
+    mejor = None
+    vista = rv3d.view_rotation @ Vector((0, 0, 1))
+    for k, (eje, pts) in enumerate(ar):
+        canto = 6 * s * (1 - abs(eje.dot(vista)))       # donde se cruzan dos aros, gana el que se ve de frente
+        q = [V.location_3d_to_region_2d(region, rv3d, p) for p in pts]
+        for a, b in zip(q, q[1:]):
+            if a is None or b is None:
+                continue
+            ab = b - a
+            u = max(0, min(1, (m - a).dot(ab) / max(ab.length_squared, 1e-6)))
+            d = (a + ab * u - m).length
+            if d < 7 * s and (mejor is None or d + canto < mejor[0]):
+                mejor = (d + canto, k)
+    if mejor:
+        return ("aro", mejor[1])
+    return rayo(context, arm, xy) if cuerpo else None
+
+
+def rayo(context, arm, xy):
+    region, rv3d = context.region, context.region_data
+    dg = context.evaluated_depsgraph_get()
+    o = V.region_2d_to_origin_3d(region, rv3d, xy)
+    d = V.region_2d_to_vector_3d(region, rv3d, xy)
+    ok, p, _n, cara, ob, _m = context.scene.ray_cast(dg, o, d)
+    if not ok or ob is None or ob.type != "MESH":
+        return None
+    ob = ob.original
+    if ob.find_armature() != arm:
+        return None
+    ev = ob.evaluated_get(dg)
+    me = ev.data
+    peso = {}
+    for v in me.polygons[cara].vertices:
+        for g in me.vertices[v].groups:
+            peso[g.group] = peso.get(g.group, 0) + g.weight
+    for g in sorted(peso, key=peso.get, reverse=True):
+        b = arm.data.bones.get(ob.vertex_groups[g].name)
+        while b and b.name not in C.CUERPO:
+            b = b.parent
+        if b:
+            return ("cuerpo", (b.name, p.copy()))
+    return None
+
+
+# ---------------------------------------------------------------- dibujo
+def poli(sh, pts, color):
+    c = Vector((sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)))
+    v = [c] + [Vector(p) for p in pts]
+    n = len(pts)
+    sh.uniform_float("color", color)
+    batch_for_shader(sh, "TRIS", {"pos": v}, indices=[(0, i + 1, (i + 1) % n + 1) for i in range(n)]).draw(sh)
+
+
+def forma(q, r, lados, giro=0.0):
+    return [(q[0] + r * math.cos(giro + 2 * math.pi * i / lados), q[1] + r * math.sin(giro + 2 * math.pi * i / lados)) for i in range(lados)]
+
+
+def linea(pts, color, ancho):
+    sh = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    sh.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+    sh.uniform_float("lineWidth", ancho)
+    sh.uniform_float("color", color)
+    batch_for_shader(sh, "LINE_STRIP", {"pos": [(p[0], p[1], 0) for p in pts]}).draw(sh)
+
+
+def dibujar():
+    context = bpy.context
+    arm = personaje()
+    region, rv3d = context.region, context.region_data
+    if arm is None or rv3d is None or puente.huesos_que_faltan(arm):
+        return
+    s = esc(context)
+    fj = fijos(arm)
+    gpu.state.blend_set("ALPHA")
+    sh = gpu.shader.from_builtin("UNIFORM_COLOR")
+    if not E.jalando:
+        centro, ar = aros(context, arm, region, rv3d)
+        vista = rv3d.view_rotation @ Vector((0, 0, 1))
+        for k, (eje, pts) in enumerate(ar):
+            q = [V.location_3d_to_region_2d(region, rv3d, p) for p in pts]
+            enc = E.sobre == ("aro", k)
+            for i in range(len(q) - 1):
+                if q[i] is None or q[i + 1] is None:
+                    continue
+                frente = (pts[i] - centro).dot(vista) > -1e-4 or abs(eje.dot(vista)) > .95
+                linea(q[i:i + 2], (*EJES[k], 1.0 if enc else (.85 if frente else .22)), (4.5 if enc else 2.2) * s)
+    else:
+        a, b = (V.location_3d_to_region_2d(region, rv3d, p) for p in E.jalando)
+        if a and b and (a - b).length > 4:
+            linea([a, b], (1, 1, 1, .55), 1.5 * s)
+    sh.bind()
+    for n, (h, f, r, c, g) in PUNTOS.items():
+        q = V.location_3d_to_region_2d(region, rv3d, lugar(arm, n))
+        if q is None:
+            continue
+        enc = E.sobre is not None and E.sobre[0] == "punto" and E.sobre[1] == n
+        rr = (r + (3 if enc else 0)) * s
+        lados, gi = (4, 0) if r < 8 else (6, math.pi / 6) if n in ("cadera", "pecho", "cabeza") else (24, 0)
+        sh.bind()
+        poli(sh, forma(q, rr + 2.5 * s, lados, gi), (1, 1, 1, 1) if enc or E.elegido == n else (.05, .05, .07, .85))
+        poli(sh, forma(q, rr, lados, gi), (*c, 1.0))
+        if n in FIJA:
+            t = pos_seguro(q, r, s)
+            fijo = fj[FIJA[n]]
+            enc = E.sobre == ("seguro", n)
+            k = (7.5 if enc else 6) * s
+            poli(sh, forma(t, k + 2 * s, 4, math.pi / 4), (.05, .05, .07, .9))
+            poli(sh, forma(t, k, 4, math.pi / 4), (1, 1, 1, 1))
+            if not fijo:
+                poli(sh, forma(t, k - 2.5 * s, 4, math.pi / 4), (.12, .12, .15, 1))
+    blf.size(0, 13 * s)
+    blf.color(0, 1, 1, 1, .9)
+    blf.position(0, 60 * s, 18 * s, 0)
+    blf.draw(0, "Jala un punto o el cuerpo.   Cuadrito lleno = fijo, vacio = suelto.   Aros = girar.   Esc cancela.")
+    gpu.state.blend_set("NONE")
+
+
+def refrescar():
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == "VIEW_3D":
+                a.tag_redraw()
+
+
+# ---------------------------------------------------------------- acciones
+def apagar():
+    E.activo = False
+    E.elegido = E.sobre = E.jalando = None
+    if E.dibujo is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(E.dibujo, "WINDOW")
+        E.dibujo = None
+
+
+class POSAR_OT_modo(bpy.types.Operator):
+    bl_idname = "posar.modo"
+    bl_label = "Posar"
+    bl_description = "Muestra los puntos para jalar el cuerpo con el mouse. Otro clic termina"
+
+    def execute(self, context):
+        if E.activo:
+            apagar()
+            refrescar()
+            return {"FINISHED"}
+        arm = buscar_esqueleto(context)
+        if arm is None:
+            self.report({"WARNING"}, "Primero selecciona tu personaje")
+            return {"CANCELLED"}
+        falta = puente.huesos_que_faltan(arm)
+        if falta:
+            self.report({"WARNING"}, "A este esqueleto le faltan huesos: " + ", ".join(falta[:4]))
+            return {"CANCELLED"}
+        if context.mode not in {"OBJECT", "POSE"}:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        E.activo, E.arm = True, arm.name
+        E.elegido = E.sobre = E.jalando = E.cuadro = None
+        E.dibujo = bpy.types.SpaceView3D.draw_handler_add(dibujar, (), "WINDOW", "POST_PIXEL")
+        refrescar()
+        return {"FINISHED"}
+
+
+class POSAR_OT_mirar(bpy.types.Operator):
+    """Ilumina el punto que esta bajo el mouse"""
+    bl_idname = "posar.mirar"
+    bl_label = "Mirar puntos"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return E.activo and not E.jalando and context.region_data is not None
+
+    def invoke(self, context, event):
+        b = bajo_mouse(context, (event.mouse_region_x, event.mouse_region_y))
+        if b != E.sobre:
+            E.sobre = b
+            context.area.tag_redraw()
+        return {"PASS_THROUGH"}
+
+
+class POSAR_OT_jalar(bpy.types.Operator):
+    """Jala la parte del cuerpo que esta bajo el mouse"""
+    bl_idname = "posar.jalar"
+    bl_label = "Posar: jalar"
+    bl_options = {"UNDO", "INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return E.activo and context.region_data is not None and personaje() is not None
+
+    def invoke(self, context, event):
+        arm = personaje()
+        xy = Vector((event.mouse_region_x, event.mouse_region_y))
+        b = bajo_mouse(context, xy, cuerpo=True)
+        if b is None:
+            return {"PASS_THROUGH"}
+        tipo, dato = b
+        if tipo == "seguro":
+            pr, m = context.window_manager.pull_to_pose, FIJA[dato]
+            setattr(pr, m, not getattr(pr, m))
+            context.area.tag_redraw()
+            return {"CANCELLED"}
+        if context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+        self.xy0, self.movio, self.eje = xy, False, None
+        Mi = arm.matrix_world.inverted()
+        if tipo == "aro":
+            hueso = PUNTOS[E.elegido][0]
+            centro, ar = aros(context, arm, context.region, context.region_data)
+            self.eje, pts = ar[dato]
+            self.centro = V.location_3d_to_region_2d(context.region, context.region_data, centro)
+            q = [V.location_3d_to_region_2d(context.region, context.region_data, p) or Vector((1e6, 1e6)) for p in pts]
+            i = min(range(48), key=lambda i: (q[i] - xy).length)
+            self.tang = q[i + 1] - q[i]
+            self.paso = 2 * math.pi / 48
+            self.frente = self.eje.dot(context.region_data.view_rotation @ Vector((0, 0, 1)))
+            self.total, self.previo = 0.0, xy - self.centro
+            local = (0, 0, 0)
+            self.eje_arm = np.array((Mi.to_3x3() @ self.eje).normalized())
+        elif tipo == "punto":
+            E.elegido = dato
+            hueso, f = PUNTOS[dato][:2]
+            local = (0, f * arm.data.bones[hueso].length, 0)
+        else:
+            hueso, p = dato
+            E.elegido = next((n for n, d in PUNTOS.items() if d[0] == hueso), None)
+            local = tuple(arm.pose.bones[hueso].matrix.inverted() @ (Mi @ p))
+        if E.cuadro != context.scene.frame_current:
+            # asi Ctrl+Z vuelve a este cuadro y no al anterior
+            bpy.ops.ed.undo_push(message="Antes de posar")
+            E.cuadro = context.scene.frame_current
+            arm = personaje()
+        self.antes = puente.copia(arm)
+        self.a = Arrastre(arm, hueso, local, fijos(arm), girar=tipo == "aro", natural=E.natural)
+        self.p0 = arm.matrix_world @ Vector(self.a.p0)
+        self.reloj = context.window_manager.event_timer_add(1 / 60, window=context.window)
+        self.region, self.area = context.region, context.area
+        self.rv3d = context.region_data
+        self.ticks, self.ultimo = 0, 0.0
+        context.window_manager.modal_handler_add(self)
+        context.area.tag_redraw()
+        return {"RUNNING_MODAL"}
+
+    def pedir(self, arm, xy):
+        Mi = arm.matrix_world.inverted()
+        if self.eje is None:
+            a = V.region_2d_to_location_3d(self.region, self.rv3d, self.xy0, self.p0)
+            b = V.region_2d_to_location_3d(self.region, self.rv3d, xy, self.p0)
+            destino = self.p0 + (b - a)
+            self.a.mover(destino=Mi @ destino)
+            E.jalando = (arm.matrix_world @ Vector(self.a.s.lugar(self.a.j, self.a.local)), destino)
+        else:
+            if abs(self.frente) > .35:
+                v = xy - self.centro
+                if v.length > 4:
+                    self.total += math.atan2(self.previo.x * v.y - self.previo.y * v.x, self.previo.dot(v)) * (1 if self.frente > 0 else -1)
+                    self.previo = v
+            else:
+                self.total = (xy - self.xy0).dot(self.tang) / max(self.tang.length_squared, 1e-6) * self.paso
+            self.a.mover(giro=C.exp_rot(self.eje_arm * self.total) @ self.a.R0)
+            E.jalando = (self.p0, self.p0)
+
+    def modal(self, context, event):
+        arm = personaje()
+        if arm is None:
+            return self.cerrar(context, {"CANCELLED"})
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+            puente.restaurar(arm, self.antes)
+            return self.cerrar(context, {"CANCELLED"})
+        if event.type in {"MOUSEMOVE", "LEFTMOUSE"}:
+            xy = Vector((event.mouse_x - self.region.x, event.mouse_y - self.region.y))
+            if (xy - self.xy0).length >= 1.0 or self.movio:
+                if event.type == "MOUSEMOVE" or (self.movio and event.value == "RELEASE"):
+                    self.movio = True
+                    self.ticks = 0
+                    self.pedir(arm, xy)
+                    puente.escribir(arm, self.a)
+                    self.ultimo = time.perf_counter()
+                    self.area.tag_redraw()
+        if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if not self.movio:
+                return self.cerrar(context, {"CANCELLED"})
+            self.a.terminar()
+            puente.escribir(arm, self.a)
+            puente.clavar(arm, context.scene.frame_current)
+            return self.cerrar(context, {"FINISHED"})
+        if event.type == "TIMER" and self.movio and not self.a.quieto and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
+            self.ticks += 1
+            self.a.seguir()
+            puente.escribir(arm, self.a)
+            if self.eje is None and E.jalando:
+                E.jalando = (arm.matrix_world @ Vector(self.a.s.lugar(self.a.j, self.a.local)), E.jalando[1])
+            self.area.tag_redraw()
+        return {"RUNNING_MODAL"}
+
+    def cerrar(self, context, r):
+        context.window_manager.event_timer_remove(self.reloj)
+        E.jalando = None
+        refrescar()
+        return r
+
+
+class POSAR_OT_dedos(bpy.types.Operator):
+    """Pone los dedos de esa mano asi y guarda la clave en este cuadro"""
+    bl_idname = "posar.dedos"
+    bl_label = "Posar: dedos"
+    bl_options = {"UNDO", "INTERNAL"}
+    lado: bpy.props.StringProperty()
+    forma: bpy.props.StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return E.activo and personaje() is not None
+
+    def execute(self, context):
+        arm = personaje()
+        if any(n not in arm.data.bones for n in dedos.nombres(self.lado)):
+            self.report({"WARNING"}, "A esta mano le faltan huesos de los dedos")
+            return {"CANCELLED"}
+        cuadro = context.scene.frame_current
+        if E.cuadro != cuadro:
+            bpy.ops.ed.undo_push(message="Antes de posar")
+            E.cuadro = cuadro
+            arm = personaje()
+        for n, q in dedos.calcular(arm, self.lado, self.forma).items():
+            puente.poner_giro(arm.pose.bones[n], q)
+            puente.clave_giro(arm.pose.bones[n], cuadro)
+        refrescar()
+        return {"FINISHED"}
+
+
+# ---------------------------------------------------------------- panel
+def al_cambiar(self, context):
+    refrescar()
+
+
+class PosarAjustes(bpy.types.PropertyGroup):
+    hand_l: bpy.props.BoolProperty(name="Mano izquierda", default=False, update=al_cambiar)
+    hand_r: bpy.props.BoolProperty(name="Mano derecha", default=False, update=al_cambiar)
+    foot_l: bpy.props.BoolProperty(name="Pie izquierdo", default=True, update=al_cambiar)
+    foot_r: bpy.props.BoolProperty(name="Pie derecho", default=True, update=al_cambiar)
+
+
+class POSAR_PT_panel(bpy.types.Panel):
+    bl_label = "Pull to Pose"
+    bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", "Posar"
+
+    def draw(self, context):
+        c = self.layout.column()
+        f = c.row()
+        f.scale_y = 2
+        f.operator("posar.modo", text="Terminar" if E.activo else "Posar", icon="CHECKMARK" if E.activo else "ARMATURE_DATA", depress=E.activo)
+        if E.activo:
+            c.separator()
+            c.label(text="Fijo en su lugar:")
+            p = context.window_manager.pull_to_pose
+            g = c.grid_flow(columns=2, row_major=True, even_columns=True)
+            for m in ("hand_r", "hand_l", "foot_r", "foot_l"):
+                g.prop(p, m, toggle=True)
+            for lado, texto in (("r", "Dedos de la mano derecha:"), ("l", "Dedos de la mano izquierda:")):
+                c.separator()
+                c.label(text=texto)
+                f = c.row(align=True)
+                for forma, nombre in (("PUNO", "Pu\u00f1o"), ("ABIERTA", "Abierta"), ("RELAJADA", "Relajada")):
+                    o = f.operator("posar.dedos", text=nombre)
+                    o.lado, o.forma = lado, forma
+
+
+@persistent
+def al_abrir(*_):
+    apagar()
+
+
+CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedos, POSAR_PT_panel)
+TECLAS = []
+
+
+def register():
+    try:
+        E.natural = Natural(fuerza=.6)
+    except Exception as ex:                     # sin el modelo sigue andando el calculo de cuerpo entero
+        E.natural = None
+        print("Pull to Pose: no se pudo cargar el modelo:", ex)
+    for c in CLASES:
+        bpy.utils.register_class(c)
+    bpy.types.WindowManager.pull_to_pose = bpy.props.PointerProperty(type=PosarAjustes)
+    bpy.app.handlers.load_pre.append(al_abrir)
+    kc = bpy.context.window_manager.keyconfigs.addon
+    if kc:
+        for nombre in ("Object Mode", "Pose"):
+            km = kc.keymaps.new(name=nombre, space_type="EMPTY")
+            TECLAS.append((km, km.keymap_items.new("posar.jalar", "LEFTMOUSE", "PRESS", head=True)))
+            TECLAS.append((km, km.keymap_items.new("posar.mirar", "MOUSEMOVE", "ANY", any=True, head=True)))
+
+
+def unregister():
+    apagar()
+    for km, k in TECLAS:
+        km.keymap_items.remove(k)
+    TECLAS.clear()
+    if al_abrir in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(al_abrir)
+    del bpy.types.WindowManager.pull_to_pose
+    for c in reversed(CLASES):
+        bpy.utils.unregister_class(c)
