@@ -15,7 +15,7 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 
 1. Selecciona el personaje y aprieta **Posar** (tecla N, pestaña "Posar").
 2. Jala un punto o el cuerpo. Al soltar se guarda la clave en el cuadro actual.
-3. El cuadrito junto a cada mano y pie lo fija (lleno) o lo suelta (vacío).
+3. El cuadrito junto a cada parte la fija (lleno) o la suelta (vacío). En manos y pies se ve siempre; en cabeza, pecho, cadera, hombros, codos y rodillas aparece al pasar el mouse. También se puede desde el panel, con **Clavar todo** y **Soltar todo**.
 4. Haz clic en una mano, un pie, la cabeza o la cadera para ver los aros de giro.
 5. Los botones Puño, Abierta y Relajada acomodan los dedos.
 6. **Repartir el arreglo** suaviza cada cambio en los cuadros vecinos que ya tienen clave, para corregir animaciones sin que se note un salto. En 0 cambia solo el cuadro actual.

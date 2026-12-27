@@ -581,7 +581,7 @@ class Solucion:
                     # el paso recto se sale de la curva que describen los puntos fijos: volver a ella
                     meta = c0 + Jc @ x
                     K = Jc @ Z
-                    K[np.diag_indices_from(K)] += 1e-9
+                    K[np.diag_indices_from(K)] += 1e-9 + 1e-6 * np.trace(K) / len(K)   # puede haber seguros de sobra
                     for _k in range(2):
                         x = x - Z @ np.linalg.solve(K, self._faltan(t, B, obj, meta))
                         t, B, ang = self._mover(self._lleno(x))

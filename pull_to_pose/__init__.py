@@ -10,7 +10,7 @@ from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 from . import cuerpo as C, puente, dedos, reparto, choque
-from .arrastre import Arrastre, MIEMBROS
+from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
 DER, IZQ, MED = (1.0, .62, .12), (.62, .45, 1.0), (.55, .9, .25)
@@ -19,12 +19,13 @@ PUNTOS = {
     "mano_l": ("hand_l", .7, 10, IZQ, True), "mano_r": ("hand_r", .7, 10, DER, True),
     "pie_l": ("foot_l", .35, 10, IZQ, True), "pie_r": ("foot_r", .35, 10, DER, True),
     "cadera": ("pelvis", 0, 12, MED, True), "pecho": ("spine_05", .3, 11, MED, False), "cabeza": ("head", .5, 11, MED, True),
+    "hombro_l": ("upperarm_l", 0, 8, IZQ, False), "hombro_r": ("upperarm_r", 0, 8, DER, False),
     "codo_l": ("lowerarm_l", 0, 7, IZQ, False), "codo_r": ("lowerarm_r", 0, 7, DER, False),
     "rodilla_l": ("calf_l", 0, 7, IZQ, False), "rodilla_r": ("calf_r", 0, 7, DER, False),
 }
-NOMBRE = {"mano_l": "mano izquierda", "mano_r": "mano derecha", "pie_l": "pie izquierdo", "pie_r": "pie derecho",
+NOMBRE = {"hombro_l": "hombro izquierdo", "hombro_r": "hombro derecho", "mano_l": "mano izquierda", "mano_r": "mano derecha", "pie_l": "pie izquierdo", "pie_r": "pie derecho",
           "codo_l": "codo izquierdo", "codo_r": "codo derecho", "rodilla_l": "rodilla izquierda", "rodilla_r": "rodilla derecha"}
-FIJA = {"mano_l": "hand_l", "mano_r": "hand_r", "pie_l": "foot_l", "pie_r": "foot_r"}
+FIJA = {n: d[0] for n, d in PUNTOS.items()}     # todo lo que se agarra se puede dejar quieto
 EJES = ((1, .25, .3), (.5, .85, .2), (.25, .55, 1))
 RADIO_ARO = 62
 
@@ -67,7 +68,12 @@ def otros(arm):
 
 
 def fijos(arm):
-    return {m: bool(getattr(bpy.context.window_manager.pull_to_pose, m)) for m in MIEMBROS}
+    return {m: bool(getattr(bpy.context.window_manager.pull_to_pose, m)) for m in FIJABLES}
+
+
+def se_ve_seguro(n, fj):
+    """Los de manos y pies siempre; los demas solo si estan puestos o si pasas el mouse, para no tapar al personaje."""
+    return FIJA[n] in MIEMBROS or fj[FIJA[n]] or E.elegido == n or (E.sobre is not None and E.sobre[1] == n)
 
 
 def lugar(arm, nombre):
@@ -116,14 +122,14 @@ def bajo_mouse(context, xy, cuerpo=False):
     region, rv3d = context.region, context.region_data
     if arm is None or rv3d is None:
         return None
-    m, s = Vector(xy), esc(context)
+    m, s, fj = Vector(xy), esc(context), fijos(arm)
     mejor = None
     for n, (h, f, r, c, g) in PUNTOS.items():
         q = V.location_3d_to_region_2d(region, rv3d, lugar(arm, n))
         if q is None:
             continue
         d = (q - m).length
-        if n in FIJA and (pos_seguro(q, r, s) - m).length < 8 * s and d > r * .8 * s:
+        if se_ve_seguro(n, fj) and (pos_seguro(q, r, s) - m).length < 8 * s and d > r * .8 * s:
             return ("seguro", n)
         if d < (r + 7) * s:
             # si se superponen, gana el que esta mas cerca de la camara
@@ -235,7 +241,7 @@ def dibujar():
         sh.bind()
         poli(sh, forma(q, rr + 2.5 * s, lados, gi), (1, 1, 1, 1) if enc or E.elegido == n else (.05, .05, .07, .85))
         poli(sh, forma(q, rr, lados, gi), (*c, 1.0))
-        if n in FIJA:
+        if se_ve_seguro(n, fj):
             t = pos_seguro(q, r, s)
             fijo = fj[FIJA[n]]
             enc = E.sobre == ("seguro", n)
@@ -492,6 +498,23 @@ class POSAR_OT_dedos(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class POSAR_OT_seguros(bpy.types.Operator):
+    """Clavar todo: solo se mueve la parte que jalas (codos y rodillas quedan libres para que pueda doblarse). Soltar todo: nada queda fijo"""
+    bl_idname = "posar.seguros"
+    bl_label = "Posar: seguros"
+    bl_options = {"INTERNAL"}
+    poner: bpy.props.BoolProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return E.activo
+
+    def execute(self, context):
+        for m in FIJABLES:
+            setattr(context.window_manager.pull_to_pose, m, self.poner and m[:-2] not in ("lowerarm", "calf"))
+        return {"FINISHED"}
+
+
 class POSAR_OT_quitar_empuje(bpy.types.Operator):
     """Quita los empujones y deja la animacion del otro personaje como era"""
     bl_idname = "posar.quitar_empuje"
@@ -516,10 +539,19 @@ def al_cambiar(self, context):
 
 
 class PosarAjustes(bpy.types.PropertyGroup):
-    hand_l: bpy.props.BoolProperty(name="Mano izquierda", default=False, update=al_cambiar)
-    hand_r: bpy.props.BoolProperty(name="Mano derecha", default=False, update=al_cambiar)
-    foot_l: bpy.props.BoolProperty(name="Pie izquierdo", default=True, update=al_cambiar)
-    foot_r: bpy.props.BoolProperty(name="Pie derecho", default=True, update=al_cambiar)
+    hand_l: bpy.props.BoolProperty(name="Mano izq.", default=False, update=al_cambiar)
+    hand_r: bpy.props.BoolProperty(name="Mano der.", default=False, update=al_cambiar)
+    foot_l: bpy.props.BoolProperty(name="Pie izq.", default=True, update=al_cambiar)
+    foot_r: bpy.props.BoolProperty(name="Pie der.", default=True, update=al_cambiar)
+    head: bpy.props.BoolProperty(name="Cabeza", default=False, update=al_cambiar)
+    spine_05: bpy.props.BoolProperty(name="Pecho", default=False, update=al_cambiar)
+    pelvis: bpy.props.BoolProperty(name="Cadera", default=False, update=al_cambiar)
+    upperarm_l: bpy.props.BoolProperty(name="Hombro izq.", default=False, update=al_cambiar)
+    upperarm_r: bpy.props.BoolProperty(name="Hombro der.", default=False, update=al_cambiar)
+    lowerarm_l: bpy.props.BoolProperty(name="Codo izq.", default=False, update=al_cambiar)
+    lowerarm_r: bpy.props.BoolProperty(name="Codo der.", default=False, update=al_cambiar)
+    calf_l: bpy.props.BoolProperty(name="Rodilla izq.", default=False, update=al_cambiar)
+    calf_r: bpy.props.BoolProperty(name="Rodilla der.", default=False, update=al_cambiar)
     vecinos: bpy.props.IntProperty(
         name="Cuadros a cada lado", default=5, min=0, max=60,
         description="Reparte cada arreglo en las claves vecinas, cada vez mas suave, para que no se note un salto. "
@@ -545,9 +577,17 @@ class POSAR_PT_panel(bpy.types.Panel):
             c.separator()
             c.label(text="Fijo en su lugar:")
             p = context.window_manager.pull_to_pose
-            g = c.grid_flow(columns=2, row_major=True, even_columns=True)
-            for m in ("hand_r", "hand_l", "foot_r", "foot_l"):
-                g.prop(p, m, toggle=True)
+            k = c.column(align=True)
+            f = k.row(align=True)
+            for m in ("head", "spine_05", "pelvis"):
+                f.prop(p, m, toggle=True)
+            for m in ("upperarm", "lowerarm", "hand", "calf", "foot"):
+                f = k.row(align=True)
+                for lado in ("_r", "_l"):
+                    f.prop(p, m + lado, toggle=True)
+            f = c.row(align=True)
+            f.operator("posar.seguros", text="Clavar todo").poner = True
+            f.operator("posar.seguros", text="Soltar todo").poner = False
             c.separator()
             c.label(text="Repartir el arreglo:" if p.vecinos else "Repartir: no, solo este cuadro")
             c.prop(p, "vecinos")
@@ -571,7 +611,7 @@ def al_abrir(*_):
     apagar()
 
 
-CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedos, POSAR_OT_quitar_empuje, POSAR_PT_panel)
+CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedos, POSAR_OT_seguros, POSAR_OT_quitar_empuje, POSAR_PT_panel)
 TECLAS = []
 
 

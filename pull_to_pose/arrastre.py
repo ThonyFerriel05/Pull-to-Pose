@@ -4,9 +4,19 @@ import numpy as np
 from . import cuerpo as C, puente
 
 MIEMBROS = ("hand_l", "hand_r", "foot_l", "foot_r")
+TRONCO = ("head", "spine_05", "pelvis")
+MEDIOS = ("upperarm_l", "upperarm_r", "lowerarm_l", "lowerarm_r", "calf_l", "calf_r")      # hombros, codos y rodillas
+FIJABLES = MIEMBROS + TRONCO + MEDIOS
 INERCIA = 3.0           # las partes que no se jalan no pueden cambiar de golpe entre cuadros
 ASENTADO = 0.004            # radianes: por debajo de esto ya no se nota
 PRESUPUESTO = 0.009         # segundos de calculo por actualizacion
+
+
+def quieto(o, m, j, R, H):
+    """Pide que la parte m se quede donde esta. Codos, rodillas y hombros pueden girar en su lugar."""
+    o.punto(j, (0, 0, 0), H[j], C.PESO_FIJO)
+    if m not in MEDIOS:
+        o.giro(j, R[j], C.PESO_FIJO_GIRO)
 
 
 class Arrastre:
@@ -16,7 +26,7 @@ class Arrastre:
         self.j = e.id[hueso]
         self.hueso, self.local, self.girar = hueso, np.array(local, float), girar
         s.inercia = INERCIA
-        self.fijos = [m for m in MIEMBROS if fijos.get(m) and m != hueso]
+        self.fijos = [m for m in FIJABLES if fijos.get(m) and m != hueso]
         self.p0 = s.lugar(self.j, self.local)
         self.R0 = s.R0[self.j].copy()
         self.destino, self.giro = self.p0.copy(), self.R0.copy()
@@ -28,9 +38,13 @@ class Arrastre:
         libres = []
         for lado in ("_l", "_r"):
             for cadena in (("clavicle", "upperarm", "lowerarm", "hand"), ("thigh", "calf", "foot")):
-                if hueso[-2:] == lado and hueso[:-2] in cadena or cadena[-1] + lado in self.fijos:
-                    continue
-                libres += [b + lado for b in cadena]
+                k = 0                           # hasta que hueso de la cadena hace falta calcular
+                if hueso[-2:] == lado and hueso[:-2] in cadena:
+                    k = 1 if hueso[:-2] == "upperarm" and not self.local.any() else len(cadena)
+                for i, b in enumerate(cadena):
+                    if b + lado in self.fijos:  # de un codo o un hombro fijo importa el lugar, no su giro
+                        k = max(k, i if b + lado in MEDIOS else i + 1)
+                libres += [b + lado for b in cadena[k:]]
         s.soltar(libres)
         if girar:
             s.pesos_rig[self.j] *= .25
@@ -40,19 +54,18 @@ class Arrastre:
             s.pesos_rig[0] *= 2.5
             s.peso_cadera *= 2.5
         pies = [m for m in self.fijos if m.startswith("foot") and s.H0[e.id[m], 2] < .22 * e.talla]
-        libre_de_peso = hueso in ("pelvis", "thigh_l", "thigh_r") or any(m.startswith("hand") for m in self.fijos)
+        libre_de_peso = hueso in ("pelvis", "thigh_l", "thigh_r") or any(m.startswith("hand") or m in TRONCO for m in self.fijos)
         s.poner_apoyo([s.H0[e.id[m]] for m in pies] if pies and not libre_de_peso else None)
 
     def objetivo(self):
         e, s, o = self.e, self.s, C.Objetivo()
         for m in self.fijos:
-            j = e.id[m]
-            o.punto(j, (0, 0, 0), s.H0[j], C.PESO_FIJO).giro(j, s.R0[j], C.PESO_FIJO_GIRO)
+            quieto(o, m, e.id[m], s.R0, s.H0)
         if self.girar:
             o.giro(self.j, self.giro, C.PESO_GIRAR)
             o.punto(self.j, (0, 0, 0), s.H0[self.j], C.PESO_JALAR if self.hueso != "head" else 12.0)
         else:
-            medio = self.hueso[:-2] in ("lowerarm", "calf", "upperarm", "thigh")   # codos y rodillas acomodan, no arrastran
+            medio = self.hueso[:-2] in ("lowerarm", "calf", "upperarm", "thigh") and (self.hueso[:-2] != "upperarm" or self.local.any())   # codos y rodillas acomodan, no arrastran
             o.punto(self.j, self.local, self.destino, C.PESO_JALAR * (.45 if medio else 1))
             if self.hueso.startswith("foot"):
                 o.giro(self.j, s.R0[self.j], 1.0)
@@ -78,6 +91,8 @@ class Arrastre:
             self.destino = self.destino + d * (tramo / n) if falta else self.meta.copy()
             if self.natural is not None and nuevo:
                 self.natural.proponer(self)
+                if "pelvis" in self.fijos:
+                    self.s.anc_t, self.s.anc_B[0] = self.s.t0.copy(), self.s.B0[0]
                 self.s.seguir_guia()
             listo = self.s.resolver(self.objetivo(), 2 if falta else 10, tol=ASENTADO, reloj=time.perf_counter, limite=fin) and not falta
             if not falta or time.perf_counter() > fin:

@@ -9,6 +9,7 @@ import numpy as np
 from bpy_extras.anim_utils import action_get_channelbag_for_slot
 from mathutils import Quaternion
 from . import cuerpo as C, puente
+from .arrastre import quieto
 
 CANALES = ("rotation_quaternion", "rotation_euler", "rotation_axis_angle", "location")
 
@@ -93,8 +94,7 @@ def repartir_cuerpo(arm, a, antes, cuadro, vecinos):
         if a.fijos:
             o = C.Objetivo()
             for m in a.fijos:
-                j = e.id[m]
-                o.punto(j, (0, 0, 0), H0[j], C.PESO_FIJO).giro(j, R0[j], C.PESO_FIJO_GIRO)
+                quieto(o, m, e.id[m], R0, H0)
             sol.mirada = 0.0
             for _ in range(4):
                 if sol.resolver(o, 12, tol=5e-4):

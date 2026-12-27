@@ -60,7 +60,7 @@ class Natural:
         """Punto de control mas parecido a la parte agarrada."""
         t = hueso[:-2] if hueso[-2:] in ("_l", "_r") else hueso
         s, lejos = hueso[-2:], local[1] > .5 * e.largo[e.id[hueso]]
-        q = {"upperarm": "lowerarm" + s, "lowerarm": ("hand" if lejos else "lowerarm") + s, "thigh": "calf" + s,
+        q = {"upperarm": "lowerarm" + s if local[1] > .05 * e.largo[e.id[hueso]] else "spine_05", "lowerarm": ("hand" if lejos else "lowerarm") + s, "thigh": "calf" + s,
              "calf": ("foot" if lejos else "calf") + s, "spine_01": "pelvis", "spine_02": "pelvis", "spine_03": "spine_05",
              "spine_04": "spine_05", "clavicle": "spine_05", "neck_01": "head", "neck_02": "head"}.get(t, hueso)
         return [c[0] for c in CLAVE].index(q)
@@ -72,7 +72,7 @@ class Natural:
         if not hasattr(a, "nat"):
             hay = np.zeros((1, 11))
             k = self.punto_clave(e, a.hueso, a.local)
-            for b in a.fijos + [CLAVE[k][0]]:
+            for b in [m for m in a.fijos if m[:4] in ("hand", "foot")] + [CLAVE[k][0]]:       # asi se entreno
                 hay[0, [c[0] for c in CLAVE].index(b)] = 1
             x, F = entrada(e, s.R0[None], s.H0[None], s.B0[None], np.zeros((1, 11, 3)), hay)
             a.nat = (x, F[0], 138 + 1 + 33 + 3 * k, self.red(x)[0])
