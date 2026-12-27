@@ -15,6 +15,7 @@ from . import cuerpo as C, puente, reparto
 NOTA = "pull_to_pose_choque"
 CERCA = .15             # metros: desde aca se vigila el contacto, aunque todavia no toque
 MOVIO = .003            # metros: por debajo de esto una parte cuenta como quieta
+BLANDO = .02            # el contacto cede un poco: si dos partes lo aprietan de lados opuestos no sale disparado
 MARGEN = 60             # cuadros a cada lado que se revisan como mucho
 # cuanto cede cada parte (metros o radianes); a mas valor, mas se mueve esa parte
 CEDE = (("spine", .12), ("neck", .30), ("head", .30), ("clavicle", .15), ("upperarm", .50), ("lowerarm", .15), ("hand", .30),
@@ -36,6 +37,43 @@ def esferas(e):
         pon("calf_" + s, (0, .35, .7), .055)
     pon("head", (.5,), .11)
     return np.array(j), np.array(o, float), np.array(r)
+
+
+RODILLAS = (9, 21)      # donde pone esferas() las dos rodillas; la cabeza es la ultima
+
+
+def hacia_el(P, G, partes):
+    """Direccion del que pega al rival: de la linea cabeza-rodillas de uno al centro del otro."""
+    a, b = P[-1], (P[RODILLAS[0]] + P[RODILLAS[1]]) / 2
+    c = G[partes, :3, 3].mean(0)
+    ab = b - a
+    d = c - a - min(1.0, max(0.0, (c - a) @ ab / max(ab @ ab, 1e-9))) * ab
+    return d / (np.linalg.norm(d) + 1e-9)
+
+
+class Lados:
+    """Por donde entro cada esfera: 0 afuera, 1 empuja, 2 pasa sin empujar (vino por atras, como en un abrazo).
+    De las que empujan se recuerda la cara por la que entraron, asi no se confunde aunque entren hondo."""
+
+    def __init__(self, n):
+        self.modo, self.parte = np.zeros(n, int), np.zeros(n, int)
+        self.pt, self.n = np.zeros((n, 3)), np.zeros((n, 3))
+
+    def copia(self):
+        r = Lados(len(self.modo))
+        r.modo, r.parte, r.pt, r.n = self.modo.copy(), self.parte.copy(), self.pt.copy(), self.n.copy()
+        return r
+
+    def a_lista(self):
+        return [[int(i), int(self.modo[i]), int(self.parte[i])] + np.round(np.concatenate([self.pt[i], self.n[i]]), 4).tolist() for i in np.flatnonzero(self.modo)]
+
+    @classmethod
+    def de_lista(cls, n, lista):
+        r = cls(n)
+        for f in lista or ():
+            i = f[0]
+            r.modo[i], r.parte[i], r.pt[i], r.n[i] = f[1], f[2], f[3:6], f[6:9]
+        return r
 
 
 # ---------------------------------------------------------------- el rival
@@ -201,12 +239,75 @@ class Rival:
         np.maximum.at(x, s, h)
         return x
 
-    def resolver(self, base, P, r, permitido, X, centro, vueltas=6):
+    def mirar(self, lados, G, piel, P0, P1, r, permitido, usa):
+        """Actualiza por donde entra cada esfera al ir de P0 a P1, contra el rival en su lugar (pose G, con su piel ya puesta)."""
+        us = np.flatnonzero(usa)
+        if len(us) == 0:
+            return
+        V, N = piel
+        d = np.linalg.norm(P1[us] - P0[us], axis=1).max()
+        pasos = int(min(12, max(1, math.ceil(d / .03))))
+        va = hacia_el(P0, G, self.partes)
+        T = (G @ self.inv)[:, :3]
+        for k in range(1, pasos + 1):
+            P = P0[us] + (P1[us] - P0[us]) * k / pasos
+            d2 = (P * P).sum(1)[:, None] + (V * V).sum(1)[None] - 2 * P @ V.T
+            q = np.argpartition(d2, 5, axis=1)[:, :5]
+            c = np.maximum(np.take_along_axis(d2, q, 1), 0)
+            w = np.exp(-(c - c.min(1, keepdims=True)) / self.suave)
+            w /= w.sum(1, keepdims=True)
+            n = np.einsum("sk,ski->si", w, N[q])
+            n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-9
+            pt = np.einsum("sk,ski->si", w, V[q])
+            plano = ((P - pt) * n).sum(1)
+            dist = np.where(plano < 0, plano, np.maximum(plano, np.sqrt(c.min(1)) - .02))
+            h = r[us] - dist
+            adentro = h > permitido[us] + .002
+            entra = adentro & (lados.modo[us] == 0)
+            lados.modo[us[~adentro]] = 0
+            if entra.any():
+                e, x = us[entra], np.flatnonzero(entra)
+                b = self.Bw[q[x, c[x].argmin(1)], 0]
+                lados.modo[e] = np.where(-n[x] @ va > -.35, 1, 2)
+                lados.parte[e] = b
+                lados.n[e] = np.einsum("nji,nj->ni", T[b][:, :, :3], n[x])
+                lados.pt[e] = np.einsum("nji,nj->ni", T[b][:, :, :3], P[x] - n[x] * dist[x][:, None] - T[b][:, :, 3])
+
+    def frenar(self, base, X0, X1, tope):
+        """De X0 a X1 sin que ningun hueso se corra mas que tope. Devuelve tambien si llego."""
+        d = np.linalg.norm(self.pose(base, X1)[:, :3, 3] - self.pose(base, X0)[:, :3, 3], axis=1).max()
+        return (X1, True) if d <= tope else (X0 + (X1 - X0) * (tope / d), False)
+
+    def resolver(self, base, P, r, permitido, X, centro, lados, usa, vueltas=6):
         """El empuje mas chico (contado desde centro) que deja a las esferas afuera."""
-        toca = False
-        for _ in range(vueltas):
+        us = np.flatnonzero(usa & (lados.modo != 2))
+        if not (lados.modo[us] == 1).any():
+            return centro.copy(), False                 # nada lo empuja
+        va = hacia_el(P, self.pose(base, centro), self.partes)
+        P, r, permitido, toca = P[us], r[us], permitido[us], False
+        modo, parte = lados.modo[us], lados.parte[us]
+        for v in range(vueltas):
             G = self.pose(base, X)
             s, b, h, n = self.contactos(G, P, r)
+            T = (G @ self.inv)[parte, :3]
+            cara = np.einsum("nij,nj->ni", T[:, :, :3], lados.n[us])
+            sale = r - ((P - np.einsum("nij,nj->ni", T[:, :, :3], lados.pt[us]) - T[:, :, 3]) * cara).sum(1)
+            bien = np.where(modo[s] == 1, (n * cara[s]).sum(1) > .25, -n @ va > -.35) if len(s) else np.zeros(0, bool)
+            if v == 0 and len(s):                       # mientras resbala por la piel, la cara por la que empuja va cambiando
+                for i in np.flatnonzero(bien & (modo[s] == 1) & (b == parte[s]) & (np.abs(h) < .03)):
+                    k = us[s[i]]
+                    if -n[i] @ va < -.6:
+                        lados.modo[k] = 2               # dio la vuelta hasta la espalda
+                    lados.n[k] = T[s[i], :, :3].T @ n[i]
+                    lados.pt[k] = T[s[i], :, :3].T @ (P[s[i]] - n[i] * (r[s[i]] - h[i]) - T[s[i], :, 3])
+            # las que entraron hondo se miden contra la cara por la que entraron
+            tiene = np.zeros(len(us), bool)
+            tiene[s[bien & (b == parte[s])]] = True
+            m = np.flatnonzero((modo == 1) & ~tiene)
+            hondo = m[sale[m] > .25 * self.talla]       # ya lo atraveso: se suelta en vez de tirarlo lejos
+            lados.modo[us[hondo]] = 2
+            m = m[sale[m] <= .25 * self.talla]
+            s, b, h, n = np.concatenate([s[bien], m]), np.concatenate([b[bien], parte[m]]), np.concatenate([h[bien], sale[m]]), np.concatenate([n[bien], cara[m]])
             c = h - permitido[s]
             if len(s) == 0:
                 nuevo = centro.copy()
@@ -220,6 +321,7 @@ class Rival:
                 c = c + J @ (X - centro).ravel()
                 JS = J * self.cede2
                 A = JS @ J.T
+                A[np.diag_indices_from(A)] *= 1 + BLANDO
                 A[np.diag_indices_from(A)] += 1e-7
                 mu = np.zeros(len(s))
                 if c.max() > 0:
@@ -274,7 +376,7 @@ def leer_nota(arm):
     t = ad.action.get(NOTA) if ad and ad.action else None
     d = json.loads(t) if t else {}
     ent = lambda k: {int(f): v for f, v in d.get(k, {}).items()}
-    return {"x": ent("x"), "c": ent("c"), "o": ent("o"), "anclas": ent("anclas"), "creadas": d.get("creadas", {})}
+    return {"x": ent("x"), "c": ent("c"), "o": ent("o"), "anclas": ent("anclas"), "lados": ent("lados"), "creadas": d.get("creadas", {})}
 
 
 def _a_dicc(R, X):
@@ -342,14 +444,23 @@ class Choque:
         self.P0 = np.array(self.nota["o"][cuadro]) if cuadro in self.nota["o"] else self.P
         self.permitido = self.entra(self.base, self.centro, self.P0)
         self.movido = np.abs(self.X).max(1) > 0
-        self.toco = False
+        self.lados = Lados(len(self.j))
+        self.G0 = R.pose(self.base, self.centro)
+        self.piel0 = R.piel(self.G0)
+        self.toco, self.quieto = False, True
+        self.arranco = False
+        self.calma, self.rumbo = 1.0, np.zeros((R.n + 1, 3))
         self.usa = np.zeros(len(self.j), bool)          # solo empujan las partes que moviste
-        # si lo guardado no coincide justo con el calculo, la diferencia se va de a poco: nunca salta al agarrar
-        self.Xc, self.resto = self.X, np.zeros_like(self.X)
-        if np.abs(self.X).max() > 0:
-            u = np.linalg.norm(self.P - self.P0, axis=1) > MOVIO
-            self.Xc, _ = R.resolver(self.base, self.P[u], self.r[u], self.permitido[u], self.X, self.centro, 12)
-            self.resto = self.X - self.Xc
+        self._recordar()
+
+    def _recordar(self):
+        """Si el rival ya venia empujado en este cuadro, retoma por donde lo empujaba cada parte."""
+        self.usa = np.linalg.norm(self.P - self.P0, axis=1) > MOVIO
+        g = self.nota["lados"].get(self.cuadro)
+        if g is not None:
+            self.lados = Lados.de_lista(len(self.j), g)
+        else:
+            self.R.mirar(self.lados, self.G0, self.piel0, self.P0, self.P, self.r, self.permitido, self.usa)
 
     def lugares(self, t, B):
         Rg, H = self.e.fk(t, B)
@@ -360,17 +471,28 @@ class Choque:
         return np.maximum(0.0, self.R.hondo(self.R.pose(base, X), P, self.r))
 
     def vivo(self, rival, a):
-        """Lleva el rival adonde lo empuja la pose actual del arrastre."""
-        P = self.lugares(a.t, a.B)
-        pasos = int(min(5, max(1, math.ceil(np.linalg.norm(P - self.P, axis=1).max() / .045))))
+        """Lleva el rival adonde lo empuja la pose actual del arrastre. Si le falta para llegar, quieto queda en False."""
+        R, P = self.R, self.lugares(a.t, a.B)
+        largo = np.linalg.norm(P - self.P, axis=1).max()
+        pasos = int(min(4, max(1, math.ceil(largo / .045))))
         self.permitido = np.minimum(self.permitido, self.entra(self.base, self.centro, P))
         self.usa |= np.linalg.norm(P - self.P0, axis=1) > MOVIO
-        u, toca = self.usa, False
+        toca = False
+        # nadie sale mas rapido que la mano que lo empuja, ni pega saltos: si falta, llega en los cuadros que siguen
+        self.arranco |= largo > 1e-4
+        tope = (0 if not self.arranco else .035 if largo < .002 else min(.07, 1.7 * largo + .01)) * R.talla
+        if not self.arranco:
+            return
         for k in range(1, pasos + 1):
-            Q = self.P + (P - self.P) * k / pasos
-            self.Xc, toca = self.R.resolver(self.base, Q[u], self.r[u], self.permitido[u], self.Xc, self.centro, 5 if k == pasos else 1)
-        self.resto = self.resto * min(1.0, max(0.0, 1 - np.linalg.norm(P - self.P, axis=1).max() / .06))
-        self.X = self.Xc + self.resto
+            A, Q = self.P + (P - self.P) * (k - 1) / pasos, self.P + (P - self.P) * k / pasos
+            R.mirar(self.lados, self.G0, self.piel0, A, Q, self.r, self.permitido, self.usa)
+            X, toca = R.resolver(self.base, Q, self.r, self.permitido, self.X, self.centro, self.lados, self.usa, 4 if k == pasos else 2)
+            d = X - self.X
+            # si duda entre ir y volver, se mueve cada vez menos: asi no tiembla
+            self.calma = max(.12, self.calma * .5) if (d * self.rumbo).sum() < 0 else min(1.0, self.calma * 1.6)
+            antes = self.X
+            self.X, self.quieto = R.frenar(self.base, antes, X, tope / pasos * self.calma)
+            self.rumbo = self.X - antes
         self.P, self.toco = P, toca
         self.X[np.abs(self.X).max(1) < 2e-5] = 0
         self.movido |= np.abs(self.X).max(1) > 0
@@ -426,6 +548,7 @@ class Choque:
             return 0
         _poner(rival, R, self.base, np.ones((R.n + 1, 3)))
         limpiar_claves(rival, R, nota)
+        nota["lados"][c] = self.lados.a_lista()
         if self.toco:
             nota["anclas"][c] = _a_dicc(R, self.X)
         else:
@@ -438,6 +561,7 @@ class Choque:
         base = {t: _base(rival, R, reparto.valores(rival, cv, R.nombres, t)) for t in ts}
         O = {t: np.array(nota["o"][t]) if t in nota["o"] else P[t] for t in ts}
         per = {t: self.entra(base[t], nada, O[t]) for t in ts}
+        self._caras(ts, P, O, base, per, nada)
         puestos, viejos = {}, nota["c"]
         for a in sorted(nota["anclas"]):                # hacia atras desde cada golpe, hasta donde empieza el contacto
             if a not in P:
@@ -446,14 +570,14 @@ class Choque:
             if a != c:                                  # si despues cambiaste ese cuadro, se acomoda
                 ce = _de_dicc(R, viejos.get(a))
                 u = np.linalg.norm(P[a] - O[a], axis=1) > MOVIO
-                X, toca = R.resolver(base[a], P[a][u], self.r[u], np.maximum(per[a], self.entra(base[a], ce, O[a]))[u], X, ce, 12)
+                X, toca = R.resolver(base[a], P[a], self.r, np.maximum(per[a], self.entra(base[a], ce, O[a])), X, ce, self.L[a], u, 12)
                 if not toca:
                     del nota["anclas"][a]
                     continue
             puestos[a] = X
             t = a - 1
             while t in P and t not in puestos:
-                X, toca = self._avanza(base[t], P[t + 1], P[t], O[t], per[t], X, nada)
+                X, toca = self._avanza(t, base[t], P[t + 1], P[t], O[t], per[t], X, nada)
                 if not toca:
                     break
                 puestos[t] = X
@@ -473,7 +597,7 @@ class Choque:
             elif np.linalg.norm(P[t] - O[t], axis=1).max() <= MOVIO:
                 X, toca = centro.copy(), False          # aca no moviste nada: solo sigue el envion
             else:
-                X, toca = self._avanza(base[t], P[ts[i - 1]] if i else P[t], P[t], O[t], per[t], ant if toca_antes(golpe, t) else centro, centro)
+                X, toca = self._avanza(t, base[t], P[ts[i - 1]] if i else P[t], P[t], O[t], per[t], ant if toca_antes(golpe, t) else centro, centro)
             if toca:
                 v = np.linalg.norm(X[0] - ant[0]) + .3 * np.abs(X[1:] - ant[1:]).max()
                 crece = np.abs(X).sum() > np.abs(ant).sum() + 1e-4
@@ -490,18 +614,35 @@ class Choque:
         _poner(rival, R, _con_empuje(R, fin, xs.get(c, nada)), todos)
         return n
 
-    def _avanza(self, base, P0, P1, O, per, X, centro):
-        u = np.linalg.norm(P1 - O, axis=1) > MOVIO
-        if not u.any():
-            return centro.copy(), False
-        P0, P1, per, r = P0[u], P1[u], per[u], self.r[u]
+    def _caras(self, ts, P, O, base, per, nada):
+        """Por donde empuja cada parte en cada cuadro: sale del cuadro que se poso mas cerca y se sigue de cuadro en cuadro."""
+        R, n, self.L = self.R, len(self.j), {}
+        hechos = [t for t in self.nota["lados"] if t in P] or [self.cuadro]
+        for t in hechos:
+            self.L[t] = Lados.de_lista(n, self.nota["lados"].get(t))
+        piel = {}
+        def sigue(a, t):
+            u = np.linalg.norm(P[t] - O[t], axis=1) > MOVIO
+            L = self.L[a].copia()
+            L.modo[~u] = 0
+            if u.any():
+                G = R.pose(base[t], nada)
+                R.mirar(L, G, R.piel(G), P[a], P[t], self.r, per[t], u)
+            return L
+        for t in sorted((t for t in ts if t not in self.L), key=lambda t: min(abs(t - a) for a in hechos)):
+            a = min(hechos, key=lambda a: abs(t - a))
+            v = t - 1 if a < t else t + 1
+            self.L[t] = sigue(v if v in self.L else a, t)
+
+    def _avanza(self, t, base, P0, P1, O, per, X, centro):
+        u, L = np.linalg.norm(P1 - O, axis=1) > MOVIO, self.L[t]
+        if not (L.modo[u] == 1).any():
+            return centro.copy(), False                 # nada lo empuja: no hace falta calcular
         d = np.linalg.norm(P1 - P0, axis=1).max()
-        if (self.R.hondo(self.R.pose(base, centro), P1, r) - per).max() < -max(min(d, CERCA * .9), .005) and np.abs(X - centro).max() < 1e-6:
-            return centro.copy(), False                 # no se tocan: no hace falta calcular
         pasos = int(min(8, max(1, math.ceil(d / .04))))
         toca = False
         for k in range(1, pasos + 1):
-            X, toca = self.R.resolver(base, P0 + (P1 - P0) * k / pasos, r, per, X, centro, 6 if k == pasos else 2)
+            X, toca = self.R.resolver(base, P0 + (P1 - P0) * k / pasos, self.r, per, X, centro, L, u, 6 if k == pasos else 2)
         return X, toca
 
     def _escribir(self, rival, cv, base, xs, vivos, nota):

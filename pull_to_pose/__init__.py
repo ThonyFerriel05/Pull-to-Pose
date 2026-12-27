@@ -448,15 +448,20 @@ class POSAR_OT_jalar(bpy.types.Operator):
             self.mostrar(arm)
             otro = self.otro()
             if otro:
+                for _ in range(20):                     # que el rival termine de llegar
+                    if self.choque.quieto:
+                        break
+                    self.choque.vivo(otro, self.a)
                 self.choque.anotar(arm, otro, n, context.scene)
             puente.clavar(arm, cuadro)
             reparto.repartir_cuerpo(arm, self.a, antes, cuadro, n)
             if otro:
                 self.choque.soltar(arm, otro, context.window_manager.pull_to_pose.vuelve)
             return self.cerrar(context, {"FINISHED"})
-        if event.type == "TIMER" and self.movio and not self.a.quieto and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
+        if event.type == "TIMER" and self.movio and not (self.a.quieto and (self.choque is None or self.choque.quieto)) and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
             self.ticks += 1
-            self.a.seguir()
+            if not self.a.quieto:
+                self.a.seguir()
             self.mostrar(arm)
             if self.eje is None and E.jalando:
                 E.jalando = (arm.matrix_world @ Vector(self.a.s.lugar(self.a.j, self.a.local)), E.jalando[1])
