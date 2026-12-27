@@ -604,6 +604,7 @@ class Choque:
                 golpe = (t, X.copy(), min(1.0, v / .12) * .5 if crece else 0.0)
             X = np.where(np.abs(X).max(1, keepdims=True) < 2e-5, 0, np.round(X, 6))
             xs[t], cs[t] = X, centro
+        self._alisar(ts, base, xs, vuelve)
         vivos = [t for t in ts if np.abs(xs[t]).max() > 0]
         nota["x"] = {t: _a_dicc(R, xs[t]) for t in vivos}
         nota["c"] = {t: _a_dicc(R, cs[t]) for t in vivos if np.abs(cs[t]).max() > 0}
@@ -613,6 +614,42 @@ class Choque:
         todos = np.ones((R.n + 1, 3))
         _poner(rival, R, _con_empuje(R, fin, xs.get(c, nada)), todos)
         return n
+
+    def _alisar(self, ts, base, xs, vuelve):
+        """Une los golpes seguidos: entre uno y otro el rival no se cae ni va y viene. Un golpe solo queda igual."""
+        R, nada = self.R, np.zeros((self.R.n + 1, 3))
+        vivos = [i for i, t in enumerate(ts) if np.abs(xs[t]).max() > 0]
+        if len(vivos) < 3:
+            return
+        a, b = vivos[0], vivos[-1] + 1
+        us = ts[a:b]
+        X = np.array([xs[t] for t in us])
+        quieto = np.array([R.pose(base[t], nada)[:, :3, 3] for t in us])
+        lejos = lambda i: R.pose(base[us[i]], X[i])[:, :3, 3] - quieto[i]
+        D = np.array([lejos(i) for i in range(len(us))])
+        m = np.linalg.norm(D, axis=2).max(1)
+        # pozos: menos empuje que antes Y que despues, dentro del tiempo en que todavia no volvio
+        w = max(3, int(vuelve))
+        tapa = np.array([min(m[max(0, i - w):i + 1].max(), m[i:i + w + 1].max()) for i in range(len(m))])
+        pozo = m < tapa - .012 * R.talla
+        if pozo.any():
+            bien = np.flatnonzero(~pozo)
+            for i in np.flatnonzero(pozo):
+                j, k = bien[bien < i][-1], bien[bien > i][0]
+                X[i] = X[j] + (X[k] - X[j]) * ((i - j) / (k - j))
+                D[i] = lejos(i)
+        # vaiven: cuadros que van para un lado y al siguiente vuelven
+        for _ in range(40):
+            d = np.diff(D, axis=0)
+            va = np.sqrt(np.maximum(0, -(d[1:] * d[:-1]).sum(2))).max(1)
+            mal = np.flatnonzero(va > .008 * R.talla) + 1
+            if len(mal) == 0:
+                break
+            X[mal] = .5 * X[mal] + .25 * (X[mal - 1] + X[mal + 1])
+            for i in mal:
+                D[i] = lejos(i)
+        for i, t in enumerate(us):
+            xs[t] = np.where(np.abs(X[i]).max(1, keepdims=True) < 2e-5, 0, np.round(X[i], 6))
 
     def _caras(self, ts, P, O, base, per, nada):
         """Por donde empuja cada parte en cada cuadro: sale del cuadro que se poso mas cerca y se sigue de cuadro en cuadro."""
