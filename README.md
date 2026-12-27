@@ -19,7 +19,12 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 4. Haz clic en una mano, un pie, la cabeza o la cadera para ver los aros de giro.
 5. Los botones Puño, Abierta y Relajada acomodan los dedos.
 6. **Repartir el arreglo** suaviza cada cambio en los cuadros vecinos que ya tienen clave, para corregir animaciones sin que se note un salto. En 0 cambia solo el cuadro actual.
-7. **Empujar al otro**: si hay otro personaje en la escena, lo que jalas lo empuja y le crea sus propias claves. Solo cuenta lo que entra de más, así que un agarre no se rompe. **Vuelve en** es lo que tarda en regresar a su animación, y **Quitar los empujones** la deja como era.
+7. **Al tocar al otro**: si hay otro personaje en la escena, elige qué pasa cuando lo tocas. Un cartel junto a la mano lo muestra mientras jalas.
+   - **Empuja**: lo mueve y le crea sus propias claves. **Vuelve en** es lo que tarda en regresar a su animación, y **Quitar los empujones** la deja como era.
+   - **Resbala**: la mano no entra, pasa por encima de su piel.
+   - **Agarra**: la palma se apoya y los dedos se cierran hasta tocarlo.
+   - **Atraviesa**: no choca, pero avisa cuando la mano está adentro.
+8. **Agarrar en ese tramo** (o **No atravesar en ese tramo**) arregla las dos manos en todos los cuadros entre **Desde** y **Hasta**. Sirve para animaciones importadas.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 
@@ -36,6 +41,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `natural.py` y `natural.npz`: modelo pequeño entrenado con capturas de movimiento reales, que propone cómo acompaña el resto del cuerpo.
 - `reparto.py`: reparte cada arreglo en los cuadros vecinos.
 - `choque.py`: contacto con el otro personaje, medido sobre su malla, y sus claves.
+- `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
 
 ## Créditos

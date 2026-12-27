@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto, choque
+from . import cuerpo as C, puente, dedos, reparto, choque, agarre
 from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
@@ -39,6 +39,7 @@ class Estado:
     dibujo = None
     natural = None
     cuadro = None           # cuadro del ultimo paso de deshacer
+    contacto = None         # (estado, lugar de la mano, puntas que tocan) mientras se jala
     vista = 0               # la vista 3D donde se posa; las demas quedan limpias
 
 
@@ -71,7 +72,7 @@ def buscar_esqueleto(context):
 def rival(context):
     """El otro personaje, si hay uno elegido y se puede empujar."""
     o, a = context.scene.pull_to_pose_rival, personaje()
-    sirve = o and a and o != a and o.type == "ARMATURE" and o.visible_get() and context.window_manager.pull_to_pose.empujar and choque.rival_de(o).hay
+    sirve = o and a and o != a and o.type == "ARMATURE" and o.visible_get() and choque.mallas(o)
     return o if sirve else None
 
 
@@ -262,11 +263,41 @@ def dibujar():
             poli(sh, forma(t, k, 4, math.pi / 4), (1, 1, 1, 1))
             if not fijo:
                 poli(sh, forma(t, k - 2.5 * s, 4, math.pi / 4), (.12, .12, .15, 1))
+    dibujar_contacto(region, rv3d, sh, s)
     blf.size(0, 13 * s)
     blf.color(0, 1, 1, 1, .9)
     blf.position(0, 60 * s, 18 * s, 0)
     blf.draw(0, "Jala un punto o el cuerpo.   Cuadrito lleno = fijo, vacio = suelto.   Aros = girar.   Esc cancela.")
     gpu.state.blend_set("NONE")
+
+
+AVISO = {"AGARRA": ("Agarra", (.3, 1, .45)), "RESBALA": ("Resbala", (1, .85, .2)), "ADENTRO": ("Lo atraviesa", (1, .3, .3)), "EMPUJA": ("Empuja", (1, .6, .15))}
+
+
+def dibujar_contacto(region, rv3d, sh, s):
+    """Un aro de color y un cartel junto a la mano dicen si agarra, resbala, empuja o atraviesa."""
+    if not E.contacto or not E.contacto[0]:
+        return
+    estado, p, puntas = E.contacto
+    texto, c = AVISO[estado]
+    q = V.location_3d_to_region_2d(region, rv3d, p)
+    if q is None:
+        return
+    linea(forma(q, 19 * s, 40) + forma(q, 19 * s, 40)[:1], (*c, 1), 3.5 * s)
+    sh.bind()
+    for x in puntas:
+        t = V.location_3d_to_region_2d(region, rv3d, x)
+        if t is not None:
+            poli(sh, forma(t, 5.5 * s, 12), (.05, .05, .07, .9))
+            poli(sh, forma(t, 3.8 * s, 12), (*c, 1))
+    blf.size(0, 15 * s)
+    w, h = blf.dimensions(0, texto)
+    x, y = q.x + 27 * s, q.y - 5 * s
+    sh.bind()
+    poli(sh, [(x - 7 * s, y - 7 * s), (x + w + 7 * s, y - 7 * s), (x + w + 7 * s, y + h + 6 * s), (x - 7 * s, y + h + 6 * s)], (.05, .05, .07, .85))
+    blf.color(0, *c, 1)
+    blf.position(0, x, y, 0)
+    blf.draw(0, texto)
 
 
 def refrescar():
@@ -279,7 +310,7 @@ def refrescar():
 # ---------------------------------------------------------------- acciones
 def apagar():
     E.activo = False
-    E.elegido = E.sobre = E.jalando = None
+    E.elegido = E.sobre = E.jalando = E.contacto = None
     if E.dibujo is not None:
         bpy.types.SpaceView3D.draw_handler_remove(E.dibujo, "WINDOW")
         E.dibujo = None
@@ -311,7 +342,9 @@ class POSAR_OT_modo(bpy.types.Operator):
         if sc.pull_to_pose_rival in (None, arm):        # si hay un solo personaje mas, es ese
             o = otros(arm)
             sc.pull_to_pose_rival = o[0] if len(o) == 1 else None
-        E.elegido = E.sobre = E.jalando = E.cuadro = None
+        E.elegido = E.sobre = E.jalando = E.cuadro = E.contacto = None
+        pr = context.window_manager.pull_to_pose
+        pr.desde, pr.hasta = sc.frame_start, sc.frame_end
         E.dibujo = bpy.types.SpaceView3D.draw_handler_add(dibujar, (), "WINDOW", "POST_PIXEL")
         refrescar()
         return {"FINISHED"}
@@ -390,8 +423,12 @@ class POSAR_OT_jalar(bpy.types.Operator):
         self.antes = puente.copia(arm)
         self.a = Arrastre(arm, hueso, local, fijos(arm), girar=tipo == "aro", natural=E.natural)
         self.p0 = arm.matrix_world @ Vector(self.a.p0)
-        otro = rival(context)
-        self.choque = choque.Choque(arm, otro, self.a.e, context.scene.frame_current) if otro else None
+        otro, toque = rival(context), context.window_manager.pull_to_pose.toque
+        self.choque = self.contacto = None
+        if otro and toque == "EMPUJA" and choque.rival_de(otro).hay:
+            self.choque = choque.Choque(arm, otro, self.a.e, context.scene.frame_current)
+        elif otro and toque != "EMPUJA" and hueso.startswith("hand") and agarre.piel_de(otro).hay:
+            self.contacto = agarre.Contacto(arm, otro, self.a, toque)
         self.reloj = context.window_manager.event_timer_add(1 / 60, window=context.window)
         self.region, self.area = context.region, context.area
         self.rv3d = context.region_data
@@ -406,7 +443,7 @@ class POSAR_OT_jalar(bpy.types.Operator):
             a = V.region_2d_to_location_3d(self.region, self.rv3d, self.xy0, self.p0)
             b = V.region_2d_to_location_3d(self.region, self.rv3d, xy, self.p0)
             destino = self.p0 + (b - a)
-            self.a.mover(destino=Mi @ destino)
+            (self.contacto or self.a).mover(destino=Mi @ destino)
             E.jalando = (arm.matrix_world @ Vector(self.a.s.lugar(self.a.j, self.a.local)), destino)
         else:
             if abs(self.frente) > .35:
@@ -428,6 +465,8 @@ class POSAR_OT_jalar(bpy.types.Operator):
             otro = self.otro()
             if otro:
                 self.choque.cancelar(otro)
+            if self.contacto:
+                self.contacto.cancelar(arm)
             return self.cerrar(context, {"CANCELLED"})
         if event.type in {"MOUSEMOVE", "LEFTMOUSE"}:
             xy = Vector((event.mouse_x - self.region.x, event.mouse_y - self.region.y))
@@ -442,7 +481,10 @@ class POSAR_OT_jalar(bpy.types.Operator):
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
             if not self.movio:
                 return self.cerrar(context, {"CANCELLED"})
-            self.a.terminar()
+            if self.contacto:
+                self.contacto.terminar(arm)
+            else:
+                self.a.terminar()
             n, cuadro = context.window_manager.pull_to_pose.vecinos, context.scene.frame_current
             antes = reparto.preparar(arm, C.CUERPO, cuadro, n)
             self.mostrar(arm)
@@ -454,13 +496,19 @@ class POSAR_OT_jalar(bpy.types.Operator):
                     self.choque.vivo(otro, self.a)
                 self.choque.anotar(arm, otro, n, context.scene)
             puente.clavar(arm, cuadro)
+            if self.contacto:
+                self.contacto.clavar(arm, cuadro)
             reparto.repartir_cuerpo(arm, self.a, antes, cuadro, n)
+            if self.contacto:
+                self.contacto.vecinos(arm, bpy.data.objects[self.contacto.otro], cuadro, n)
             if otro:
                 self.choque.soltar(arm, otro, context.window_manager.pull_to_pose.vuelve)
             return self.cerrar(context, {"FINISHED"})
-        if event.type == "TIMER" and self.movio and not (self.a.quieto and (self.choque is None or self.choque.quieto)) and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
+        if event.type == "TIMER" and self.movio and not (self.a.quieto and (self.choque is None or self.choque.quieto) and (self.contacto is None or self.contacto.quieto)) and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
             self.ticks += 1
-            if not self.a.quieto:
+            if self.contacto:
+                self.contacto.seguir()
+            elif not self.a.quieto:
                 self.a.seguir()
             self.mostrar(arm)
             if self.eje is None and E.jalando:
@@ -474,12 +522,17 @@ class POSAR_OT_jalar(bpy.types.Operator):
     def mostrar(self, arm):
         puente.escribir(arm, self.a)
         otro = self.otro()
+        mano = lambda: arm.matrix_world @ Vector(self.a.e.fk(self.a.t, self.a.B)[1][self.a.j])
         if otro:
             self.choque.vivo(otro, self.a)
+            E.contacto = ("EMPUJA" if self.choque.toco else "", mano(), [])
+        elif self.contacto:
+            self.contacto.mostrar(arm)
+            E.contacto = (self.contacto.estado, mano(), [arm.matrix_world @ Vector(x) for x in self.contacto.puntas])
 
     def cerrar(self, context, r):
         context.window_manager.event_timer_remove(self.reloj)
-        E.jalando = None
+        E.jalando = E.contacto = None
         refrescar()
         return r
 
@@ -551,6 +604,37 @@ class POSAR_OT_quitar_empuje(bpy.types.Operator):
         return {"FINISHED"} if n else {"CANCELLED"}
 
 
+class POSAR_OT_arreglar_manos(bpy.types.Operator):
+    """Acomoda las dos manos en todos los cuadros del tramo, para que no atraviesen al otro personaje"""
+    bl_idname = "posar.arreglar_manos"
+    bl_label = "Posar: arreglar manos"
+    bl_options = {"UNDO", "INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return E.activo and rival(context) is not None
+
+    def execute(self, context):
+        arm, otro, p, wm = personaje(), rival(context), context.window_manager.pull_to_pose, context.window_manager
+        ts = agarre.cuadros_con_clave(arm, "lr", min(p.desde, p.hasta), max(p.desde, p.hasta))
+        if not ts:
+            self.report({"WARNING"}, "En ese tramo no hay claves")
+            return {"CANCELLED"}
+        bpy.ops.ed.undo_push(message="Antes de arreglar las manos")
+        arm, otro = personaje(), rival(context)
+        hecho = [0]
+        wm.progress_begin(0, 2 * len(ts))
+        def avisar():
+            hecho[0] += 1
+            wm.progress_update(hecho[0])
+        n = agarre.arreglar(arm, otro, ts, "lr", agarre.CERRAR.get(p.toque, 0.0), avisar)
+        wm.progress_end()
+        context.scene.frame_set(context.scene.frame_current)
+        self.report({"INFO"}, "Listo: acomode las manos en %d cuadros" % n if n else "Las manos no tocaban al otro en ese tramo")
+        refrescar()
+        return {"FINISHED"}
+
+
 # ---------------------------------------------------------------- panel
 def al_cambiar(self, context):
     refrescar()
@@ -574,9 +658,14 @@ class PosarAjustes(bpy.types.PropertyGroup):
         name="Cuadros a cada lado", default=5, min=0, max=60,
         description="Reparte cada arreglo en las claves vecinas, cada vez mas suave, para que no se note un salto. "
                     "En 0 cambia solo el cuadro actual")
-    empujar: bpy.props.BoolProperty(
-        name="Empujar al otro", default=True,
-        description="Lo que jalas empuja al otro personaje y le guarda sus propias claves", update=al_cambiar)
+    toque: bpy.props.EnumProperty(
+        name="Al tocar al otro", default="EMPUJA", update=al_cambiar,
+        items=(("EMPUJA", "Empuja", "Lo que jalas empuja al otro personaje y le guarda sus propias claves"),
+               ("RESBALA", "Resbala", "La mano no entra en el otro: pasa por encima de su piel"),
+               ("AGARRA", "Agarra", "La mano se apoya en el otro y cierra los dedos hasta tocarlo"),
+               ("PASA", "Atraviesa", "No choca con nada, pero te avisa cuando la mano esta adentro")))
+    desde: bpy.props.IntProperty(name="Desde", default=0, description="Primer cuadro que se arregla")
+    hasta: bpy.props.IntProperty(name="Hasta", default=100, description="Ultimo cuadro que se arregla")
     vuelve: bpy.props.IntProperty(
         name="Vuelve en (cuadros)", default=14, min=2, max=120,
         description="Cuanto tarda el otro en volver a su animacion despues del golpe")
@@ -610,11 +699,18 @@ class POSAR_PT_panel(bpy.types.Panel):
             c.label(text="Repartir el arreglo:" if p.vecinos else "Repartir: no, solo este cuadro")
             c.prop(p, "vecinos")
             c.separator()
-            c.prop(p, "empujar")
-            if p.empujar:
-                c.prop(context.scene, "pull_to_pose_rival", text="")
+            c.label(text="Al tocar al otro:")
+            g = c.grid_flow(columns=2, row_major=True, even_columns=True, align=True)
+            g.prop(p, "toque", expand=True)
+            c.prop(context.scene, "pull_to_pose_rival", text="")
+            if p.toque == "EMPUJA":
                 c.prop(p, "vuelve")
                 c.operator("posar.quitar_empuje")
+            elif p.toque in agarre.CERRAR:
+                f = c.row(align=True)
+                f.prop(p, "desde")
+                f.prop(p, "hasta")
+                c.operator("posar.arreglar_manos", text="Agarrar en ese tramo" if p.toque == "AGARRA" else "No atravesar en ese tramo")
             for lado, texto in (("r", "Dedos de la mano derecha:"), ("l", "Dedos de la mano izquierda:")):
                 c.separator()
                 c.label(text=texto)
@@ -629,7 +725,7 @@ def al_abrir(*_):
     apagar()
 
 
-CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedos, POSAR_OT_seguros, POSAR_OT_quitar_empuje, POSAR_PT_panel)
+CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedos, POSAR_OT_seguros, POSAR_OT_quitar_empuje, POSAR_OT_arreglar_manos, POSAR_PT_panel)
 TECLAS = []
 
 

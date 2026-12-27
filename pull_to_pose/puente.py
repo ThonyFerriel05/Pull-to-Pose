@@ -1,6 +1,6 @@
 """Pasa la pose entre Blender y el calculo. No guarda referencias a datos de Blender."""
 import numpy as np
-from mathutils import Matrix, Quaternion
+from mathutils import Euler, Matrix, Quaternion
 from . import cuerpo as C
 
 LOCAL = {}          # memoria de esqueletos: clave -> Esqueleto
@@ -38,10 +38,60 @@ def quat_de(pb):
     return pb.rotation_euler.to_quaternion()
 
 
-def leer(arm, e):
+def ancestros(arm):
+    """Huesos que estan por encima de la cadera (root y parecidos), del primero al ultimo."""
+    r, b = [], arm.data.bones["pelvis"].parent
+    while b:
+        r.insert(0, b.name)
+        b = b.parent
+    return r
+
+
+def giro_en(p, c):
+    """Giro de unos canales ya leidos."""
+    if p.rotation_mode == "QUATERNION":
+        return Quaternion(c["rotation_quaternion"]).normalized()
+    if p.rotation_mode == "AXIS_ANGLE":
+        a = c["rotation_axis_angle"]
+        return Quaternion(a[1:], a[0])
+    return Euler(c["rotation_euler"], p.rotation_mode).to_quaternion()
+
+
+def raiz(arm, v=None):
+    """Cuanto movieron a la cadera los huesos que tiene por encima: (giro, lugar). v: canales leidos de otro cuadro."""
+    M, antes = Matrix(), Matrix()
+    for n in ancestros(arm):
+        p, rest = arm.pose.bones[n], arm.data.bones[n].matrix_local
+        if v is not None and n in v:
+            q, loc = giro_en(p, v[n]), v[n]["location"]
+        else:
+            q, loc = quat_de(p), p.location
+        M = M @ antes.inverted() @ rest @ Matrix.LocRotScale(loc, q, None)
+        antes = rest
+    D = np.array(M @ antes.inverted())
+    return D[:3, :3], D[:3, 3]
+
+
+def armar(e, loc, B, D):
+    """De los canales a la pose que usa el calculo."""
+    Ra, pa = D
+    B = np.array(B, float)
+    B[0] = e.R0[0].T @ Ra @ e.R0[0] @ B[0]
+    return Ra @ (e.H0[0] + e.R0[0] @ np.array(loc, float)) + pa, B
+
+
+def desarmar(e, t, B, D):
+    """Al reves: posicion de la cadera y giros, tal como van en los canales."""
+    Ra, pa = D
+    B = np.array(B, float)
+    B[0] = e.R0[0].T @ Ra.T @ e.R0[0] @ B[0]
+    return e.R0[0].T @ (Ra.T @ (t - pa) - e.H0[0]), B
+
+
+def leer(arm, e, D=None):
     pb = arm.pose.bones
     q = np.array([quat_de(pb[n]) for n in e.nombres])
-    return e.H0[0] + e.R0[0] @ np.array(pb["pelvis"].location), C.quat_mat(q)
+    return armar(e, pb["pelvis"].location, C.quat_mat(q), raiz(arm) if D is None else D)
 
 
 def copia(arm):
@@ -63,14 +113,15 @@ def escribir(arm, a):
     """Pone en el personaje la pose que muestra el arrastre a."""
     e, sol, B, t = a.e, a.s, a.B, a.t
     pb = arm.pose.bones
-    qs = C.mat_quat(B)
+    loc, propios = desarmar(e, t, B, raiz(arm))
+    qs = C.mat_quat(propios)
     igual = np.abs(B - sol.B0).reshape(e.n, -1).max(1) < 1e-7
     for j, n in enumerate(e.nombres):
         if igual[j]:
             continue
         poner_giro(pb[n], Quaternion(qs[j]))
     if np.abs(t - sol.t0).max() > 1e-8:
-        pb["pelvis"].location = e.R0[0].T @ (t - e.H0[0])
+        pb["pelvis"].location = loc
 
 
 def poner_giro(p, q):

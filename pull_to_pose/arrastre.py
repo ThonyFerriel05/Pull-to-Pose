@@ -34,6 +34,7 @@ class Arrastre:
         self.quieto = True
         self.t, self.B, self.H, self.esperas = s.t, s.B, s.H, 0     # la pose que se muestra
         self.natural = natural
+        self.giro_mano = None                   # al agarrar algo, hacia donde tiene que mirar la palma
         # un brazo o una pierna que nadie jala ni fija va con el cuerpo: asi no se sacude
         libres = []
         for lado in ("_l", "_r"):
@@ -67,6 +68,8 @@ class Arrastre:
         else:
             medio = self.hueso[:-2] in ("lowerarm", "calf", "upperarm", "thigh") and (self.hueso[:-2] != "upperarm" or self.local.any())   # codos y rodillas acomodan, no arrastran
             o.punto(self.j, self.local, self.destino, C.PESO_JALAR * (.45 if medio else 1))
+            if self.giro_mano is not None:
+                o.giro(self.j, self.giro_mano, 8.0)
             if self.hueso.startswith("foot"):
                 o.giro(self.j, s.R0[self.j], 1.0)
         return o

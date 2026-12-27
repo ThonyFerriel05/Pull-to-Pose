@@ -83,6 +83,9 @@ def mallas(arm):
 
 
 class Rival:
+    CELDA = .047            # separacion entre los puntos de la piel, para un cuerpo de 1,6 m
+    MUESTRAS = 6000
+
     def __init__(self, arm):
         bs = arm.data.bones
         self.nombres = [b.name for b in bs]
@@ -135,9 +138,9 @@ class Rival:
             n /= area[:, None] + 1e-15
             if np.linalg.det(M[:3, :3]) < 0:
                 n = -n
-            k = azar.choice(len(tri), 6000, p=area / area.sum())
-            u = np.sqrt(azar.random(6000))
-            v = azar.random(6000)
+            k = azar.choice(len(tri), self.MUESTRAS, p=area / area.sum())
+            u = np.sqrt(azar.random(self.MUESTRAS))
+            v = azar.random(self.MUESTRAS)
             bar = np.stack([1 - u, u * (1 - v), u * v], 1)
             pt = np.einsum("ni,nij->nj", bar, np.stack([a[k], b[k], c[k]], 1))
             nn = n[k]
@@ -150,7 +153,7 @@ class Rival:
             pw = np.einsum("ni,nij->nj", bar, peso[tri[k]])
             arbol = BVHTree.FromPolygons(co.tolist(), tri.tolist())
             # uno por celda, asi quedan parejos
-            _, uno = np.unique(np.floor(pt / (.047 * alto / 1.6)).astype(int), axis=0, return_index=True)
+            _, uno = np.unique(np.floor(pt / (self.CELDA * alto / 1.6)).astype(int), axis=0, return_index=True)
             for q in uno:
                 if pw[q].sum() < .3:
                     continue
@@ -517,12 +520,13 @@ class Choque:
         return int(max(min(ini, c), lo, c - MARGEN)), int(min(max(fin, c), math.ceil(hi), c + MARGEN))
 
     def _personaje(self, arm, ts):
-        cv = reparto.curvas(arm, C.CUERPO)
+        hs = list(C.CUERPO) + puente.ancestros(arm)
+        cv = reparto.curvas(arm, hs)
         r = {}
         for t in ts:
-            v = reparto.valores(arm, cv, C.CUERPO, t)
+            v = reparto.valores(arm, cv, hs, t)
             q = np.array([_giro_de(v[n], arm.pose.bones[n].rotation_mode) for n in self.e.nombres])
-            r[t] = self.lugares(self.e.H0[0] + self.e.R0[0] @ np.array(v["pelvis"]["location"]), C.quat_mat(q))
+            r[t] = self.lugares(*puente.armar(self.e, v["pelvis"]["location"], C.quat_mat(q), puente.raiz(arm, v)))
         return r
 
     def anotar(self, arm, rival, vecinos, escena):

@@ -73,7 +73,9 @@ def preparar(arm, huesos, cuadro, vecinos):
     if vecinos < 1:
         return None
     cv = curvas(arm, huesos)
-    return {t: valores(arm, cv, huesos, t) for t in cuadros(cv, cuadro, vecinos)}
+    arriba = puente.ancestros(arm) if "pelvis" in huesos else []
+    ca = curvas(arm, arriba)
+    return {t: valores(arm, cv, huesos, t) | valores(arm, ca, arriba, t) for t in cuadros(cv, cuadro, vecinos)}
 
 
 def repartir_cuerpo(arm, a, antes, cuadro, vecinos):
@@ -86,8 +88,9 @@ def repartir_cuerpo(arm, a, antes, cuadro, vecinos):
     corrido = a.t - s.t0
     for t, v in antes.items():
         w = peso(t - cuadro, vecinos)
-        poner(arm, v)
-        t0, B0 = puente.leer(arm, e)
+        D = puente.raiz(arm, v)
+        poner(arm, {h: x for h, x in v.items() if h in e.id})
+        t0, B0 = puente.leer(arm, e, D)
         sol = C.Solucion(e, t0, B0)
         R0, H0 = sol.R0, sol.H0
         sol = C.Solucion(e, t0 + corrido * w, B0 @ C.exp_rot(giro * w))
@@ -99,13 +102,14 @@ def repartir_cuerpo(arm, a, antes, cuadro, vecinos):
             for _ in range(4):
                 if sol.resolver(o, 12, tol=5e-4):
                     break
-        qs = C.mat_quat(sol.B)
+        loc, propios = puente.desarmar(e, sol.t, sol.B, D)
+        qs = C.mat_quat(propios)
         for j, h in enumerate(e.nombres):
             p = arm.pose.bones[h]
             puente.poner_giro(p, Quaternion(qs[j]))
             puente.clave_giro(p, t)
         pv = arm.pose.bones["pelvis"]
-        pv.location = e.R0[0].T @ (sol.t - e.H0[0])
+        pv.location = loc
         pv.keyframe_insert("location", frame=t, group="pelvis")
     poner(arm, actual)
     return len(antes)
