@@ -332,7 +332,7 @@ def _pegar(m, j, datos, k, ts, D, Q):
 
 
 def arreglar(arm, otro, ts, lados, cerrar=0.0, avisar=None, pesos=None):
-    """Saca las manos del cuerpo del otro en los cuadros ts (los que ya tienen clave). Devuelve cuantos cambio.
+    """Saca las manos del cuerpo del otro en los cuadros ts. Solo pone claves donde hizo falta. Devuelve cuantos cambio.
     pesos: cuanto cambia cada cuadro (1 si falta); con 0 se usa de guia pero no se toca."""
     e = puente.esqueleto(arm)
     manos = [Mano(arm, l) for l in lados]
@@ -447,6 +447,12 @@ def arreglar(arm, otro, ts, lados, cerrar=0.0, avisar=None, pesos=None):
                     puente.clave_giro(arm.pose.bones[n], t)
     reparto.poner(arm, ahora)
     return cambio
+
+
+def cuadros_del_tramo(arm, lados, ini, fin):
+    """Todos los cuadros entre la primera y la ultima clave del tramo: entre dos claves tambien se puede atravesar."""
+    c = cuadros_con_clave(arm, lados, ini, fin)
+    return list(range(c[0], c[-1] + 1)) if c else []
 
 
 def cuadros_con_clave(arm, lados, ini, fin):

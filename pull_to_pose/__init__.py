@@ -616,7 +616,7 @@ class POSAR_OT_arreglar_manos(bpy.types.Operator):
 
     def execute(self, context):
         arm, otro, p, wm = personaje(), rival(context), context.window_manager.pull_to_pose, context.window_manager
-        ts = agarre.cuadros_con_clave(arm, "lr", min(p.desde, p.hasta), max(p.desde, p.hasta))
+        ts = agarre.cuadros_del_tramo(arm, "lr", min(p.desde, p.hasta), max(p.desde, p.hasta))
         if not ts:
             self.report({"WARNING"}, "En ese tramo no hay claves")
             return {"CANCELLED"}
