@@ -39,6 +39,7 @@ class Estado:
     dibujo = None
     natural = None
     cuadro = None           # cuadro del ultimo paso de deshacer
+    vista = 0               # la vista 3D donde se posa; las demas quedan limpias
 
 
 E = Estado
@@ -47,6 +48,17 @@ E = Estado
 def personaje():
     o = bpy.data.objects.get(E.arm) if E.activo else None
     return o if o and o.type == "ARMATURE" and o.visible_get() else None
+
+
+def es_mi_vista(context):
+    """Los puntos van solo en la vista donde apretaste Posar, y no si apagaste las guias (overlays) de esa vista."""
+    a = context.area
+    if a is None or a.type != "VIEW_3D" or not a.spaces.active.overlay.show_overlays:
+        return False
+    vistas = [x for x in context.screen.areas if x.type == "VIEW_3D"]
+    if E.vista not in [x.as_pointer() for x in vistas]:         # cambiaste de pestana de trabajo: va a la mas grande
+        E.vista = max(vistas, key=lambda x: x.width * x.height).as_pointer()
+    return a.as_pointer() == E.vista
 
 
 def buscar_esqueleto(context):
@@ -120,7 +132,7 @@ def bajo_mouse(context, xy, cuerpo=False):
     """Que hay bajo el mouse. Primero el seguro, luego los puntos, los aros y al final el cuerpo."""
     arm = personaje()
     region, rv3d = context.region, context.region_data
-    if arm is None or rv3d is None:
+    if arm is None or rv3d is None or not es_mi_vista(context):
         return None
     m, s, fj = Vector(xy), esc(context), fijos(arm)
     mejor = None
@@ -209,7 +221,7 @@ def dibujar():
     context = bpy.context
     arm = personaje()
     region, rv3d = context.region, context.region_data
-    if arm is None or rv3d is None or puente.huesos_que_faltan(arm):
+    if arm is None or rv3d is None or not es_mi_vista(context) or puente.huesos_que_faltan(arm):
         return
     s = esc(context)
     fj = fijos(arm)
@@ -294,6 +306,7 @@ class POSAR_OT_modo(bpy.types.Operator):
         if context.mode not in {"OBJECT", "POSE"}:
             bpy.ops.object.mode_set(mode="OBJECT")
         E.activo, E.arm = True, arm.name
+        E.vista = context.area.as_pointer() if context.area and context.area.type == "VIEW_3D" else 0
         sc = context.scene
         if sc.pull_to_pose_rival in (None, arm):        # si hay un solo personaje mas, es ese
             o = otros(arm)
