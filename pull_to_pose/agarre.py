@@ -18,7 +18,8 @@ class Piel(choque.Rival):
 def piel_de(arm):
     clave = (arm.name, arm.data.name, len(arm.data.bones), tuple((o.name, len(o.data.vertices)) for o in choque.mallas(arm)))
     if clave not in MEMORIA:
-        MEMORIA.clear()
+        if len(MEMORIA) > 3:
+            MEMORIA.clear()
         MEMORIA[clave] = Piel(arm)
     return MEMORIA[clave]
 
@@ -737,6 +738,263 @@ def cuadros_con_clave(arm, lados, ini, fin):
     return sorted(r)
 
 
+# ---------------------------------------------------------------- seguir agarrado
+def _donde_agarra(m, campo, R, p):
+    """Hueso del otro que tiene bajo la palma, o None si no lo esta tocando."""
+    if len(campo.V) < 8:
+        return None
+    P = m.palma @ R.T + p
+    s, _n = campo.mide(P)
+    if s.min() > .05:
+        return None
+    votos = {}
+    for q, x in zip(P, s):
+        if x < s.min() + .02:
+            k = int(((campo.V - q) ** 2).sum(1).argmin())
+            votos[campo.parte[k]] = votos.get(campo.parte[k], 0) + 1
+    return max(votos, key=votos.get)
+
+
+def _resolver_agarre(e, t0, B0, metas, pies, previa=None, guia=None):
+    """Pose mas cercana a la que habia que deja las manos en su lugar. previa: (giros, corrido, angulos) del cuadro de al lado."""
+    sol = C.Solucion(e, t0, B0)
+    R0, H0 = sol.R0, sol.H0
+    if not pies:                                        # en el aire: primero estira el brazo, y si no alcanza va el cuerpo
+        sol.pesos_rig[0] *= 2.5
+        sol.peso_cadera *= 2.5
+    if guia is not None:
+        g, corrido = guia
+        sol.anc_B, sol.anc_t = B0 @ C.exp_rot(g), t0 + corrido
+        for j in e.bis:
+            lo, hi = sol.blim[j]
+            sol.anc_ang[j] = min(max(float(g[j] @ e.eje[j]), lo - sol.ang0[j]), hi - sol.ang0[j])
+    if previa is not None:
+        g, corrido, ang = previa
+        sol.B, sol.t, sol.ang = B0 @ C.exp_rot(g), t0 + corrido, {j: list(a) for j, a in ang.items()}
+        for j in e.bis:
+            a0, a1 = sol.ang[j]
+            sol.B[j] = C.exp_rot((e.eje[j] * a0)[None])[0] @ B0[j] @ C.exp_rot(np.array([[0.0, a1, 0.0]]))[0]
+        sol.R, sol.H = e.fk(sol.t, sol.B)
+    o = C.Objetivo()
+    for x in pies:
+        quieto(o, x, e.id[x], R0, H0)
+    for j, (R, p) in metas.items():
+        o.punto(j, (0, 0, 0), p, C.PESO_FIJO).giro(j, R, 45.0)
+    for _ in range(5):
+        if sol.resolver(o, 12, tol=5e-4):
+            break
+    return sol
+
+
+def sostener(arm, otro, lados, c, ini, fin, pies=(), avisar=None):
+    """Lo que las manos tienen agarrado en el cuadro c sigue agarrado de ini a fin: la mano va con esa parte del otro y el
+    cuerpo la acompana. Despues suelta de a poco. Devuelve (lados, ini, fin) de lo que quedo agarrado, o None."""
+    e = puente.esqueleto(arm)
+    manos = [Mano(arm, l) for l in lados]
+    dn = [n for m in manos for n in m.leer(arm)]
+    huesos, arriba = list(C.CUERPO) + dn, puente.ancestros(arm)
+    cv, ca, Rz = reparto.curvas(arm, huesos), reparto.curvas(arm, arriba), piel_de(otro)
+    co = reparto.curvas(otro, Rz.nombres)
+    ahora = reparto.valores(arm, {}, huesos, 0)
+
+    def leer(t):
+        D = puente.raiz(arm, reparto.valores(arm, ca, arriba, t))
+        reparto.poner(arm, reparto.valores(arm, cv, huesos, t))
+        t0, B0 = puente.leer(arm, e, D)
+        return t0, B0, D, {n: np.array(puente.quat_de(arm.pose.bones[n]).to_matrix()) for n in dn}
+    campo = lambda t: Campo(arm, otro, choque._base(otro, Rz, reparto.valores(otro, co, Rz.nombres, t)))
+    tc, Bc, _D, Gc = leer(c)
+    Rc, Hc = e.fk(tc, Bc)
+    F, agarre = campo(c), {}
+    for m in manos:
+        j = e.id[m.hueso]
+        h = _donde_agarra(m, F.cerca(Hc[j], m.radio), Rc[j], Hc[j])
+        if h is not None:
+            X = np.eye(4)
+            X[:3, :3], X[:3, 3] = Rc[j], Hc[j]
+            agarre[j] = (m, h, np.linalg.inv(F.huesos[h]) @ X)
+    if not agarre:
+        reparto.poner(arm, ahora)
+        return None
+    pies = [x for x in pies if e.id[x] not in agarre]
+    base, sale = {c: (tc, Bc, _D, Gc)}, {}
+    cero = (np.zeros((e.n, 3)), np.zeros(3), {j: [0.0, 0.0] for j in e.bis})
+    lim = {1: fin, -1: ini}
+    for paso in (1, -1):
+        previa, t = cero, c + paso
+        while (t <= fin) if paso > 0 else (t >= ini):
+            base[t] = t0, B0, D, _G = leer(t)
+            Ht, metas = campo(t).huesos, {}
+            for j, (m, h, rel) in agarre.items():
+                X = Ht[h] @ rel
+                metas[j] = (X[:3, :3] / np.linalg.norm(X[:3, :3], axis=0), X[:3, 3])
+            sol = _resolver_agarre(e, t0, B0, metas, pies, previa)
+            falta = max(np.linalg.norm(sol.H[j] - p) for j, (_R, p) in metas.items())
+            if falta > .03 * e.talla:                   # el brazo no llega: hasta aca
+                lim[paso] = t - paso
+                break
+            previa = (C.log_rot(np.swapaxes(B0, 1, 2) @ sol.B), sol.t - t0, sol.ang)
+            sale[t] = (previa, metas)
+            t += paso
+            if avisar:
+                avisar()
+    ini, fin = lim[-1], lim[1]
+    ts = [t for t in range(ini, fin + 1)]
+    g = np.array([sale[t][0][0] if t != c else cero[0] for t in ts])
+    d = np.array([sale[t][0][1] if t != c else cero[1] for t in ts])
+    gs, ds = _liso(g, ts, 1.1), _liso(d, ts, 1.1)       # el cuerpo acompana suave; la mano se vuelve a poner justo
+    final = {}
+    for i, t in enumerate(ts):
+        if t == c:
+            continue
+        t0, B0, D, _G = base[t]
+        final[t] = (_resolver_agarre(e, t0, B0, sale[t][1], pies, sale[t][0], (gs[i], ds[i])), D, 1.0)
+        if avisar:
+            avisar()
+    # al soltar, el cuerpo vuelve de a poco a la animacion que habia
+    todas = cuadros_con_clave(arm, lados, -10 ** 6, 10 ** 6)
+    for borde, paso in ((fin, 1), (ini, -1)):
+        if borde == c and paso < 0:
+            continue                                    # antes del agarre no se toca nada
+        if borde == c:
+            gb, db, Gb = cero[0], cero[1], Gc
+        else:
+            sol = final[borde][0]
+            gb, db = C.log_rot(np.swapaxes(base[borde][1], 1, 2) @ sol.B), sol.t - base[borde][0]
+        n = int(np.clip(np.linalg.norm(db) / .06 + np.abs(gb).max() / .12, 5, 12))
+        for k in range(1, n):
+            t = borde + paso * k
+            if t < todas[0] or t > todas[-1]:
+                break
+            t0, B0, D, G = base[t] = leer(t)
+            w = _s(1 - k / n)
+            sol = C.Solucion(e, t0, B0)
+            R0, H0 = sol.R0, sol.H0
+            sol = C.Solucion(e, t0 + db * w, B0 @ C.exp_rot(gb * w))
+            if pies:
+                o = C.Objetivo()
+                for x in pies:
+                    quieto(o, x, e.id[x], R0, H0)
+                sol.mirada = 0.0
+                sol.resolver(o, 12, tol=5e-4)
+            final[t] = (sol, D, w)
+    mios = [n for m, _h, _r in agarre.values() for n in m.leer(arm)]
+    for t in sorted(final):
+        sol, D, w = final[t]
+        reparto.poner(arm, reparto.valores(arm, cv, huesos, t))
+        loc, propios = puente.desarmar(e, sol.t, sol.B, D)
+        qs = C.mat_quat(propios)
+        for j, n in enumerate(e.nombres):
+            puente.poner_giro(arm.pose.bones[n], Quaternion(qs[j]))
+            puente.clave_giro(arm.pose.bones[n], t)
+        arm.pose.bones["pelvis"].location = loc
+        arm.pose.bones["pelvis"].keyframe_insert("location", frame=t, group="pelvis")
+        G = _entre({n: base[t][3][n] for n in mios}, {n: Gc[n] for n in mios}, w)
+        for n, x in G.items():
+            puente.poner_giro(arm.pose.bones[n], Quaternion(C.mat_quat(x[None])[0]))
+            puente.clave_giro(arm.pose.bones[n], t)
+    reparto.poner(arm, ahora)
+    return [m.lado for m, _h, _r in agarre.values()], ini, fin
+
+
+def que_agarra(arm, otro):
+    """Lados de las manos que ahora estan tocando al otro."""
+    e, r = puente.esqueleto(arm), []
+    R, H = e.fk(*puente.leer(arm, e))
+    F = Campo(arm, otro, choque._pose_ahora(otro, piel_de(otro)))
+    for l in C.LADOS:
+        m = Mano(arm, l)
+        j = e.id[m.hueso]
+        c = F.cerca(H[j], m.radio)
+        if len(c.V) >= 8 and c.mide(m.palma @ R[j].T + H[j])[0].min() < .02:
+            r.append(l)
+    return r
+
+
+def anotar_manos(arm, otro, ts):
+    """Antes de cambiar al otro: que manos de arm lo tocan en cada cuadro, donde y con cuanta firmeza."""
+    if puente.huesos_que_faltan(arm) or not reparto.curvas(arm, C.CUERPO):
+        return {}
+    e, manos = puente.esqueleto(arm), [Mano(arm, l) for l in C.LADOS]
+    huesos, arriba = list(C.CUERPO), puente.ancestros(arm)
+    cv, ca, Rz = reparto.curvas(arm, huesos), reparto.curvas(arm, arriba), piel_de(otro)
+    co, ahora, r = reparto.curvas(otro, Rz.nombres), reparto.valores(arm, {}, huesos, 0), {}
+    for t in ts:
+        D = puente.raiz(arm, reparto.valores(arm, ca, arriba, t))
+        reparto.poner(arm, reparto.valores(arm, cv, huesos, t))
+        t0, B0 = puente.leer(arm, e, D)
+        R, H = e.fk(t0, B0)
+        F, x = Campo(arm, otro, choque._base(otro, Rz, reparto.valores(otro, co, Rz.nombres, t))), {}
+        for m in manos:
+            j = e.id[m.hueso]
+            c = F.cerca(H[j], m.radio)
+            h = _donde_agarra(m, c, R[j], H[j])
+            if h is not None:
+                g = float(c.mide(m.palma @ R[j].T + H[j])[0].min())
+                X = np.eye(4)
+                X[:3, :3], X[:3, 3] = R[j], H[j]
+                x[j] = (h, np.linalg.inv(F.huesos[h]) @ X, min(1.0, max(0.0, 1 - (g - .02) / .03)))
+        if x:
+            r[t] = (t0, B0, D, R, H, x)
+    reparto.poner(arm, ahora)
+    return r
+
+
+def seguir_manos(arm, otro, notas):
+    """Despues de cambiar al otro: las manos que lo tocaban van con el. Devuelve cuantos cuadros cambio."""
+    if not notas:
+        return 0
+    e, Rz, huesos = puente.esqueleto(arm), piel_de(otro), list(C.CUERPO)
+    co, cv, ahora, n = reparto.curvas(otro, Rz.nombres), reparto.curvas(arm, huesos), reparto.valores(arm, {}, huesos, 0), 0
+    listos = {}
+    for t, (t0, B0, D, R, H, x) in notas.items():
+        F, metas, algo = Campo(arm, otro, choque._base(otro, Rz, reparto.valores(otro, co, Rz.nombres, t))).huesos, {}, 0.0
+        for j, (h, rel, f) in x.items():
+            X = F[h] @ rel
+            Rn = X[:3, :3] / np.linalg.norm(X[:3, :3], axis=0)
+            metas[j] = (C.exp_rot(C.log_rot((Rn @ R[j].T)[None]) * f)[0] @ R[j], H[j] + (X[:3, 3] - H[j]) * f)
+            algo = max(algo, float(np.linalg.norm(metas[j][1] - H[j])))
+        if algo > .002:
+            listos[t] = (_resolver_agarre(e, t0, B0, metas, [p for p in ("foot_l", "foot_r")]), D)
+    for t, (sol, D) in listos.items():
+        reparto.poner(arm, reparto.valores(arm, cv, huesos, t))
+        loc, propios = puente.desarmar(e, sol.t, sol.B, D)
+        for j, q in enumerate(C.mat_quat(propios)):
+            if np.abs(sol.B[j] - sol.B0[j]).max() > 1e-6:
+                puente.poner_giro(arm.pose.bones[e.nombres[j]], Quaternion(q))
+                puente.clave_giro(arm.pose.bones[e.nombres[j]], t)
+        arm.pose.bones["pelvis"].location = loc
+        arm.pose.bones["pelvis"].keyframe_insert("location", frame=t, group="pelvis")
+    reparto.poner(arm, ahora)
+    return len(listos)
+
+
+def limpiar(arm, ini, fin, menos=()):
+    """Borra las claves entre ini y fin. Las poses de los dos extremos (y las de menos) quedan clavadas."""
+    ad = arm.animation_data
+    bolsa = reparto.action_get_channelbag_for_slot(ad.action, ad.action_slot) if ad and ad.action and ad.action_slot else None
+    if bolsa is None:
+        return 0
+    fuera = set()
+    for f in bolsa.fcurves:
+        if not f.data_path.startswith("pose.bones"):
+            continue
+        guarda = {t: f.evaluate(t) for t in {ini, fin, *menos}}
+        ks = [k for k in f.keyframe_points if ini - .01 <= k.co.x <= fin + .01]
+        if not ks:
+            continue
+        for k in reversed(list(f.keyframe_points)):
+            if ini + .01 < k.co.x < fin - .01 and all(abs(k.co.x - t) > .01 for t in guarda):
+                fuera.add(round(k.co.x, 2))
+                f.keyframe_points.remove(k, fast=True)
+        for t, v in guarda.items():
+            k = f.keyframe_points.insert(t, v, options={"FAST"})
+            k.interpolation = "BEZIER"
+            k.handle_left_type = k.handle_right_type = "AUTO_CLAMPED"
+        f.update()
+    return len(fuera)
+
+
 # ---------------------------------------------------------------- en vivo, con el mouse
 CERRAR = {"RESBALA": 0.0, "AGARRA": .7}
 
@@ -799,7 +1057,10 @@ class Contacto:
         else:
             self.vuelta = self.vuelta * .6
         a.giro_mano = giro
-        return a.mover(destino=self.w + R @ a.local)
+        iman = np.zeros(3)
+        if self.modo == "AGARRA" and len(c.V) >= 8:     # a unos centimetros de la piel, se pega sola; si te alejas, suelta
+            iman = m.acercar(c, giro if giro is not None else R, self.w, .06)
+        return a.mover(destino=self.w + iman + R @ a.local)
 
     def seguir(self):
         """Mientras el mouse esta quieto: termina de acomodarse."""
@@ -870,10 +1131,134 @@ class Contacto:
         for n in self.G0:
             puente.clave_giro(arm.pose.bones[n], cuadro)
 
-    def vecinos(self, arm, otro, cuadro, n):
-        """Los cuadros de al lado tambien se acomodan, cada vez menos al alejarse."""
+    def vecinos(self, arm, otro, cuadro, n, sigue=False):
+        """Los cuadros de al lado tambien se acomodan, cada vez menos al alejarse. sigue: los de adelante los arma sostener()."""
         if self.modo == "PASA" or n < 1 or not self.estado:
             return
-        ts = [t for t in cuadros_con_clave(arm, [self.m.lado], cuadro - n, cuadro + n)]
+        ts = cuadros_con_clave(arm, [self.m.lado], cuadro - n, cuadro + (0 if sigue else n))
         if len(ts) > 1:
             arreglar(arm, otro, ts, [self.m.lado], CERRAR[self.modo], pesos={t: 0.0 if t == cuadro else reparto.peso(t - cuadro, n) for t in ts})
+
+
+# ---------------------------------------------------------------- un dedo con el mouse
+class Dedo:
+    """Un dedo que sigue al mouse: se dobla y se abre como un dedo de verdad, y frena si toca al otro."""
+
+    def __init__(self, arm, lado, indice, otro=None):
+        self.m = m = Mano(arm, lado)
+        self.d = m.dedos[indice]
+        self.G0 = m.leer(arm)
+        self.G = {n: self.G0[n] for n in self.d}
+        X = np.array(arm.pose.bones[m.hueso].matrix)
+        self.R, self.p = X[:3, :3] / np.linalg.norm(X[:3, :3], axis=0), X[:3, 3]
+        self.antes = {n: (tuple(q.rotation_quaternion), tuple(q.rotation_euler), tuple(q.rotation_axis_angle)) for n, q in ((n, arm.pose.bones[n]) for n in self.d)}
+        self.cara = self.R @ m.cara
+        self.raiz = m._raices(self.R, self.p, self.G0)[self.d[0]]
+        self.pulgar = self.d[0].startswith("thumb")
+        self.cierra, self.abre = 0.0, 0.0
+        self.campo = None
+        if otro is not None:
+            c = Campo(arm, otro, choque._pose_ahora(otro, piel_de(otro))).cerca(self.p, m.radio + .02)
+            self.campo = c if len(c.V) >= 8 else None
+        Rp, pp = self.raiz
+        self.pasos = []                                 # eje, doblez de ahora, minimo y maximo de cada tramo
+        yp, eje = m._ejes_dedo(self.d, self.R, Rp)
+        for k, n in enumerate(self.d):
+            L, kk = m.hay[n], min(k, 2)
+            pj, Rj0 = pp + Rp @ L[:3, 3], Rp @ L[:3, :3]
+            Rj = Rj0 @ self.G0[n]
+            if self.pulgar:
+                if k == 0:
+                    ej = self.R[:, 1] * (1 if np.cross(self.R[:, 1], Rj0[:, 1]) @ self.cara > 0 else -1)
+                else:
+                    nud = np.mean([(m.base[x[0]] @ m.hay[x[0]])[:3, 3] for x in m.dedos if not x[0].startswith("thumb")], axis=0)
+                    ej = np.cross(Rj[:, 1], self.p + self.R @ (nud * .95) + self.cara * .4 * np.linalg.norm(nud) - pj)
+                    ej = ej / (np.linalg.norm(ej) + 1e-9)
+                f = float(C.log_rot((Rj @ Rj0.T)[None])[0] @ ej)
+                lo, hi, vale = min(f, -.45), max(f, m.PULGAR[kk][0]), m.PULGAR[kk][0]
+            else:
+                ej, y = eje, Rj[:, 1]
+                f = math.atan2(float(np.cross(yp, y) @ eje), float(yp @ y))
+                lo, hi, vale = min(f, (-.35, 0.0, 0.0)[kk]), max(f, m.TOPE[kk]), m.TOPE[kk]
+                yp = y
+            # el eje, visto desde el tramo anterior: asi vale aunque los otros se muevan
+            self.pasos.append((Rp.T @ ej, f, lo, hi, vale))
+            Rp, pp = Rj, pj
+        self.prof0 = max(0.0, self._hondo(self._forma(0.0, 0.0)[0]))
+
+    def _forma(self, cierra, abre):
+        """Giros del dedo y lugar de la punta. cierra: -1 a 1 sobre como estaba; abre: radianes al costado."""
+        m, G = self.m, {}
+        Rp, pp = self.raiz
+        Rp0 = Rp
+        for k, n in enumerate(self.d):
+            ej, f, lo, hi, vale = self.pasos[k]
+            L = m.hay[n]
+            pp, Rj0 = pp + Rp @ L[:3, 3], Rp @ L[:3, :3]
+            a = min(hi, max(lo, f + cierra * vale)) - f
+            Rj = C.exp_rot((Rp @ ej * a)[None])[0] @ Rj0 @ self.G0[n]
+            if k == 0 and abre:
+                Rj = C.exp_rot((self.cara * abre)[None])[0] @ Rj
+            G[n], Rp = Rj0.T @ Rj, Rj
+        return G, pp + Rp[:, 1] * m.largo[self.d[-1]]
+
+    def _hondo(self, G):
+        if self.campo is None:
+            return -1.0
+        Rp, pp = self.raiz
+        h = -1.0
+        for n in self.d:
+            L = self.m.hay[n]
+            pp, Rp = pp + Rp @ L[:3, 3], Rp @ L[:3, :3] @ G[n]
+            h = max(h, float(-self.campo.mide(self.m.puntos[n] @ Rp.T + pp)[0].min()))
+        return h
+
+    def punta(self):
+        return self._forma(self.cierra, self.abre)[1]
+
+    def mover(self, ver, xy):
+        """Busca la forma del dedo que deja la punta bajo el mouse. ver: de lugar 3D a pixeles."""
+        for ancho, lado, n in ((.45, .16, 9), (.09, .05, 7)):
+            ops = []
+            for c in np.linspace(self.cierra - ancho, self.cierra + ancho, n):
+                for s in np.linspace(self.abre - lado, self.abre + lado, 5):
+                    c1, s1 = min(1.2, max(-1.2, float(c))), min(.35, max(-.35, float(s)))
+                    G, p = self._forma(c1, s1)
+                    q = ver(p)
+                    if q is not None:
+                        ops.append(((q[0] - xy[0]) ** 2 + (q[1] - xy[1]) ** 2 + 60 * s1 * s1 + 2 * c1 * c1, c1, s1, G))
+            ops.sort(key=lambda x: x[0])
+            for _v, c1, s1, G in ops[:14]:
+                if self._hondo(G) <= self.prof0 + .003:
+                    self.cierra, self.abre, self.G = c1, s1, G
+                    break
+
+    def mostrar(self, arm):
+        for n, g in self.G.items():
+            puente.poner_giro(arm.pose.bones[n], Quaternion(C.mat_quat(g[None])[0]))
+
+    def giros(self):
+        return {n: Quaternion(C.mat_quat(g[None])[0]) for n, g in self.G.items()}
+
+    def cancelar(self, arm):
+        for n, (q, eu, aa) in self.antes.items():
+            b = arm.pose.bones[n]
+            b.rotation_quaternion, b.rotation_euler, b.rotation_axis_angle = q, eu, aa
+
+
+def cadenas(arm, lado):
+    """Huesos de cada dedo, sin leer la malla (para dibujar los puntos)."""
+    r = []
+    def baja(b):
+        if "metacarpal" in b.name:
+            for x in b.children:
+                baja(x)
+        elif b.name.split("_")[0] in ("index", "middle", "ring", "pinky", "thumb"):
+            q = []
+            while b:
+                q.append(b.name)
+                b = b.children[0] if b.children else None
+            r.append(q)
+    for x in arm.data.bones["hand_" + lado].children:
+        baja(x)
+    return r

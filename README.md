@@ -24,7 +24,13 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
    - **Resbala**: la mano no entra, pasa por encima de su piel.
    - **Agarra**: la mano se abre al acercarse, la palma se apoya, los dedos se cierran hasta tocarlo y el pulgar va del otro lado.
    - **Atraviesa**: no choca, pero avisa cuando la mano está adentro.
-8. **Agarrar en ese tramo** (o **No atravesar en ese tramo**) arregla las dos manos en todos los cuadros entre **Desde** y **Hasta**. Sirve para animaciones importadas.
+8. **Sigue agarrado**: después de agarrar, la mano queda pegada a esa parte del otro durante esos cuadros, aunque ya haya claves. El cuerpo la acompaña y al final suelta de a poco.
+9. **Tramo de cuadros**: elige **Desde** y **Hasta** (el gotero usa el cuadro actual) y después:
+   - **Mantener agarrado**: lo que la mano toca en este cuadro sigue agarrado en todo el tramo.
+   - **Acomodar las manos** / **No atravesar**: arregla las dos manos cuadro por cuadro.
+   - **Limpiar claves**: deja solo la pose del principio, la del final y la actual, para posar tranquilo.
+   - **Dar peso**: el cuerpo se atrasa al arrancar, se pasa al frenar y se acomoda. Los pies apoyados y las manos agarradas no se mueven.
+10. **Dedos**: haz clic en una mano y acércate. Aparece un punto en cada punta: jálalo y el dedo se dobla, se estira o se abre.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 
@@ -42,6 +48,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `reparto.py`: reparte cada arreglo en los cuadros vecinos.
 - `choque.py`: contacto con el otro personaje, medido sobre su malla, y sus claves.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
+- `peso.py`: inercia del torso, la cabeza, los brazos y la cadera.
 - `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
 
 ## De dónde salen los movimientos de la mano
