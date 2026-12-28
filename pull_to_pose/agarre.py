@@ -146,7 +146,8 @@ class Mano:
                 n = -n
         self.cara = n
         self.fino = 14
-        self.radio_palma = float(np.linalg.norm(self.palma, axis=1).max())
+        self._hacer_molde()
+        self.radio_palma = float(np.linalg.norm(self.molde, axis=1).max())
         self.radio = float(np.linalg.norm(self.palma, axis=1).max()) + max(sum(self.largo[n] for n in d) for d in self.dedos) + .06
 
     def aligerar(self):
@@ -154,6 +155,8 @@ class Mano:
         self.palma = self._pocos(self.palma, 26, np.random.default_rng(3))
         self.puntos = {n: self._pocos(p, 9, np.random.default_rng(3)) for n, p in self.puntos.items()}
         self.fino = 9
+        self._hacer_molde()
+        self.molde = np.concatenate([self.palma[:16], self._pocos(self.molde[len(self.palma):], 26, np.random.default_rng(3))])
 
     @staticmethod
     def _pocos(p, n, azar):
@@ -183,7 +186,7 @@ class Mano:
     # ---- acomodar
     def sacar(self, campo, R, p, permiso=0.0, tope=.14, espalda=.5, vueltas=10):
         """Cuanto hay que correr la mano para que la palma quede afuera. Sale hacia su dorso, como una mano de verdad."""
-        P = self.palma @ R.T + p
+        P = self.molde @ R.T + p
         dorso = -(R @ self.cara)
         d = np.zeros(3)
         for _ in range(vueltas):
@@ -200,37 +203,77 @@ class Mano:
         x = np.linalg.norm(d)
         return d * min(1.0, tope / max(x, 1e-9))
 
-    def encarar(self, campo, R, p, cuanto=.7, tope=.5):
-        """Giro (como vector) para que la palma mire a la piel que tiene cerca."""
-        s, n = campo.mide(self.palma @ R.T + p)
-        w = np.clip(1 - np.maximum(s, 0) / .06, 0, 1)
+    def encarar(self, campo, R, p, cuanto=.8, tope=.6, rodar=2.0):
+        """Giro (como vector) para que la palma mire a la piel que tiene cerca. Primero rueda el antebrazo, despues dobla la muneca."""
+        nada = np.zeros(3)
+        s, n = campo.mide(self.molde @ R.T + p)
+        w = np.clip(1 - np.maximum(s, 0) / .09, 0, 1)
         if w.sum() < 1e-3:
-            return np.zeros(3)
+            return nada
         u = (w[:, None] * n).sum(0)
         x = np.linalg.norm(u)
         if x < 1e-6:
+            return nada
+        u, fuerza, y = -u / x, min(1.0, 1.6 * float(w.max())), R[:, 1]
+        c, v = R @ self.cara, nada
+        a, b = c - (c @ y) * y, u - (u @ y) * y
+        if np.linalg.norm(b) > .25:                     # si la piel queda justo en la punta de los dedos no hay para que rodar
+            t = math.atan2(float(np.cross(a, b) @ y), float(a @ b))
+            v = y * max(-rodar, min(rodar, t)) * fuerza * min(1.0, (np.linalg.norm(b) - .25) / .3)
+        R1 = C.exp_rot(v[None])[0]
+        q = _giro_a(R1 @ c, u) * cuanto * fuerza
+        q = q * min(1.0, tope / max(np.linalg.norm(q), 1e-9))
+        return C.log_rot((C.exp_rot(q[None])[0] @ R1)[None])[0]
+
+    def acercar(self, campo, R, p, alcance=.09):
+        """Si la mano quedo cerca pero sin tocar, cuanto le falta para apoyarse."""
+        s, n = campo.mide(self.palma @ R.T + p)
+        g = float(s.min()) - AIRE
+        if g <= 0 or g > alcance:
             return np.zeros(3)
-        v = _giro_a(R @ self.cara, -u / x) * cuanto * float(w.max())
-        a = np.linalg.norm(v)
-        if a > 1.9 * cuanto:                            # esta apoyando el dorso o el canto: no se la da vuelta
-            return np.zeros(3)
-        return v * min(1.0, tope / max(a, 1e-9))
+        w = np.exp(-(s - s.min()) / .01)
+        u = (w[:, None] * n).sum(0)
+        x = g / alcance
+        return -u / (np.linalg.norm(u) + 1e-9) * g * (1 - x * x * (3 - 2 * x))
+
+    ABRE, REPOSO, CIERRA = (.02, .10, .06), (.55, .75, .5), (1.4, 1.6, 1.2)         # doblez minimo, comodo y maximo de cada tramo
+
+    def _ejes_dedo(self, d, R, Rp):
+        cara = R @ self.cara
+        y0 = Rp @ self.hay[d[0]][:3, 1]                 # para donde sale el dedo cuando esta recto
+        y0 = y0 - (y0 @ cara) * cara
+        eje = np.cross(y0, cara)                        # girar en + cierra
+        return y0 / (np.linalg.norm(y0) + 1e-9), eje / (np.linalg.norm(eje) + 1e-9)
+
+    def _hacer_molde(self):
+        """La mano abierta y apenas curva: con esa forma se busca lugar sobre la piel, y recien despues se cierran los dedos."""
+        R, r = np.eye(3), [self.palma]
+        for d in self.dedos:
+            L = self.base[d[0]]
+            Rp, pp = L[:3, :3], L[:3, 3]
+            yp, eje = self._ejes_dedo(d, R, Rp)
+            for k, n in enumerate(d):
+                Lh = self.hay[n]
+                pp, Rj = pp + Rp @ Lh[:3, 3], Rp @ Lh[:3, :3]
+                if not d[0].startswith("thumb"):
+                    y = Rj[:, 1]
+                    f = math.atan2(float(np.cross(yp, y) @ eje), float(yp @ y))
+                    Rj = C.exp_rot((eje * (self.ABRE[min(k, 2)] + .06 - f))[None])[0] @ Rj
+                    r.append(self.puntos[n] @ Rj.T + pp)
+                Rp, yp = Rj, Rj[:, 1]
+        self.molde = np.concatenate(r)
 
     def dedos_a_la_piel(self, campo, R, p, G, cerrar, permiso=0.0):
-        """Cada tramo del dedo parte abierto y se cierra hasta tocar la piel, sin pasar de como estaba (mas cerrar, si agarra).
-        Solo se dobla o se estira, no se tuerce. Devuelve giros nuevos y puntas que tocan."""
+        """Cada tramo del dedo parte abierto y se cierra hasta tocar la piel. Nunca se dobla para atras.
+        Si agarra (cerrar > 0) y no llega a tocar, queda curvo y no estirado. Devuelve giros nuevos y puntas que tocan."""
         G, toca = dict(G), []
-        cara = R @ self.cara
         raiz = self._raices(R, p, G)
         for d in self.dedos:
             Rp, pp = raiz[d[0]]
-            y0 = Rp @ self.hay[d[0]][:3, 1]             # para donde sale el dedo cuando esta recto
-            y0 = y0 - (y0 @ cara) * cara
-            eje = np.cross(y0, cara)                    # girar en + cierra
-            eje /= np.linalg.norm(eje) + 1e-9
-            yp = y0 / (np.linalg.norm(y0) + 1e-9)
+            yp, eje = self._ejes_dedo(d, R, Rp)
+            pulgar = d[0].startswith("thumb")
             for k, n in enumerate(d):
-                L = self.hay[n]
+                L, kk = self.hay[n], min(k, 2)
                 pj, Rj0 = pp + Rp @ L[:3, 3], Rp @ L[:3, :3]
                 Rj = Rj0 @ G[n]
                 y = Rj[:, 1]
@@ -239,34 +282,38 @@ class Mano:
                     Ra = C.exp_rot(eje[None] * np.asarray(va, float)[:, None]) @ Rj
                     P = np.einsum("nij,kj->nki", Ra, self.puntos[n]) + pj
                     return (AIRE - permiso - campo.mide(P.reshape(-1, 3))[0]).reshape(len(P), -1).max(1)
-                def hondo(a):
-                    return float(hondos([a])[0])
-                va = np.linspace(-max(0.0, doblado + (.35 if k == 0 else .12)), cerrar, self.fino)
-                hs = hondos(va)
-                i = next((i for i, h in enumerate(hs) if h > 1e-3), None)
-                if d[0].startswith("thumb"):            # el pulgar no envuelve: se corre lo minimo desde como estaba
+                de_costado = False
+                if pulgar:                              # el pulgar no envuelve: se corre lo minimo desde como estaba
+                    va = np.linspace(-max(0.0, doblado + .3), .7, self.fino)
                     va = np.concatenate([[0.0], va[np.argsort(np.abs(va), kind="stable")]])
                     hs = hondos(va)
                     libre = np.flatnonzero(hs <= 1e-3)
-                    i = 1 if len(libre) else 0
                     a = float(va[libre[0]]) if len(libre) else float(va[int(np.argmin(hs))])
-                elif i is None:
-                    a = 0.0                             # no llega a tocar: queda como estaba
-                elif i == 0:
-                    a = float(va[int(np.argmin(hs))])   # ni abierto sale: lo menos metido que se pueda
+                    de_costado = len(libre) == 0
                 else:
-                    lo, hi = va[i - 1], va[i]
-                    for _ in range(4 if self.fino > 9 else 3):
-                        m = (lo + hi) / 2
-                        lo, hi = (m, hi) if hondo(m) <= 1e-3 else (lo, m)
-                    a = float(lo)
-                    if a > 0:                           # cuanto mas lejos este la piel, menos la busca: asi no salta entre cuadros
-                        x = a / max(cerrar, 1e-6)
-                        a *= 1 - x * x * (3 - 2 * x) * .8
+                    lo_, hi_ = self.ABRE[kk] - doblado, max(self.CIERRA[kk] - doblado, self.ABRE[kk] - doblado + .1) if cerrar else max(0.0, self.ABRE[kk] - doblado + .02)
+                    va = np.linspace(lo_, hi_, self.fino + 2)
+                    hs = hondos(va)
+                    i = next((i for i, h in enumerate(hs) if h > 1e-3), None)
+                    if i == 0:
+                        a, de_costado = lo_, hs[0] > .006
+                    else:
+                        a = hi_
+                        if i is not None:
+                            lo, hi = va[i - 1], va[i]
+                            for _ in range(4 if self.fino > 9 else 3):
+                                m = (lo + hi) / 2
+                                lo, hi = (m, hi) if hondos([m])[0] <= 1e-3 else (lo, m)
+                            a = float(lo)
+                        if cerrar:                      # lo que tendria que cerrarse mucho para tocar se queda en la curva comoda
+                            f, c = a + doblado, self.REPOSO[kk]
+                            if f > c:
+                                x = (f - c) / (self.CIERRA[kk] - c)
+                                a = c + (f - c) * (1 - x * x * (3 - 2 * x)) - doblado
                 Rj = C.exp_rot((eje * a)[None])[0] @ Rj
-                if i == 0:                              # ni estirado sale: se aparta de costado
-                    falta = .9
-                    for _ in range(6):
+                if de_costado:                          # no hay lugar: se aparta de costado, poco
+                    falta = .35
+                    for _ in range(5):
                         P = self.puntos[n] @ Rj.T
                         s, nn = campo.mide(P + pj)
                         h = AIRE - permiso - s
@@ -275,14 +322,15 @@ class Mano:
                         x = np.linalg.norm(ej2)
                         if h[q] <= 1e-3 or x < 1e-4 or falta <= 0:
                             break
-                        g = min(.3, falta, h[q] / x)
+                        g = min(.2, falta, h[q] / x)
                         Rj = C.exp_rot((ej2 / x * g)[None])[0] @ Rj
                         falta -= g
                 G[n] = Rj0.T @ Rj
                 Rp, pp, yp = Rj, pj, Rj[:, 1]
-            s, _n = campo.mide(self.puntos[d[-1]] @ Rp.T + pp)
+            P = self.puntos[d[-1]] @ Rp.T + pp
+            s, _n = campo.mide(P)
             if s.min() < .012:
-                toca.append(tuple((self.puntos[d[-1]] @ Rp.T + pp)[int(s.argmin())]))
+                toca.append(tuple(P[int(s.argmin())]))
         return G, toca
 
 
@@ -358,7 +406,7 @@ def arreglar(arm, otro, ts, lados, cerrar=0.0, avisar=None, pesos=None):
         j = e.id[m.hueso]
         if cerrar:
             firmes.append(_pegar(m, j, datos, k, ts, D[:, k], Q[:, k]))
-        gira = np.array([m.encarar(d[4][k], C.exp_rot(Q[i, k][None])[0] @ d[2][j], d[3][j] + D[i, k]) for i, d in enumerate(datos)])
+        gira = np.array([m.encarar(d[4][k], C.exp_rot(Q[i, k][None])[0] @ d[2][j], d[3][j] + D[i, k], rodar=2.0 if cerrar else .6) for i, d in enumerate(datos)])
         Q[:, k] = C.log_rot(C.exp_rot(_liso(gira, ts, 3.0)) @ C.exp_rot(Q[:, k]))
     base = D.copy()
     giro = lambda i, k, R: C.exp_rot(Q[i, k][None])[0] @ R
@@ -366,6 +414,8 @@ def arreglar(arm, otro, ts, lados, cerrar=0.0, avisar=None, pesos=None):
         for i, (t0, B0, R, H, cs, gs, Dr) in enumerate(datos):
             for k, m in enumerate(manos):
                 j = e.id[m.hueso]
+                if cerrar and vuelta < 2:               # agarrando: si quedo cerca, llega a apoyarse
+                    D[i, k] += m.acercar(cs[k], giro(i, k, R[j]), H[j] + D[i, k])
                 D[i, k] += m.sacar(cs[k], giro(i, k, R[j]), H[j] + D[i, k])
         if sigma:
             D = base + _liso(D - base, ts, sigma)
@@ -520,7 +570,7 @@ class Contacto:
         giro = None
         if len(c.V) >= 8:                               # la palma se pone plana contra la piel
             R0 = a.s.R0[a.j]                            # siempre desde como estaba al empezar: asi se queda quieta
-            v = m.encarar(c, R0, self.w, tope=.8)
+            v = m.encarar(c, R0, self.w, rodar=2.0 if self.modo == "AGARRA" else .6)
             self.vuelta = self.vuelta + (v - self.vuelta) * .35
             if np.linalg.norm(self.vuelta) > .02:
                 giro = C.exp_rot(self.vuelta[None])[0] @ R0
