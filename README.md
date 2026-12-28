@@ -22,7 +22,7 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 7. **Al tocar al otro**: si hay otro personaje en la escena, elige qué pasa cuando lo tocas. Un cartel junto a la mano lo muestra mientras jalas.
    - **Empuja**: lo mueve y le crea sus propias claves. **Vuelve en** es lo que tarda en regresar a su animación, y **Quitar los empujones** la deja como era.
    - **Resbala**: la mano no entra, pasa por encima de su piel.
-   - **Agarra**: la palma se apoya y los dedos se cierran hasta tocarlo.
+   - **Agarra**: la mano se abre al acercarse, la palma se apoya, los dedos se cierran hasta tocarlo y el pulgar va del otro lado.
    - **Atraviesa**: no choca, pero avisa cuando la mano está adentro.
 8. **Agarrar en ese tramo** (o **No atravesar en ese tramo**) arregla las dos manos en todos los cuadros entre **Desde** y **Hasta**. Sirve para animaciones importadas.
 
@@ -43,6 +43,12 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `choque.py`: contacto con el otro personaje, medido sobre su malla, y sus claves.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
+
+## De dónde salen los movimientos de la mano
+
+- Cada articulación tiene su propio límite y los dedos no se doblan hacia atrás ([rangos de flexión](https://pmc.ncbi.nlm.nih.gov/articles/PMC4372184/table/tbl3)).
+- La punta sigue al tramo del medio, unas 0,7 veces ([estudio](https://pmc.ncbi.nlm.nih.gov/articles/PMC2483967)).
+- La mano se abre del todo cerca de los dos tercios del camino y recién después se cierra ([alcanzar y agarrar](https://pmc.ncbi.nlm.nih.gov/articles/PMC6757566)).
 
 ## Créditos
 

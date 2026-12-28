@@ -627,7 +627,7 @@ class POSAR_OT_arreglar_manos(bpy.types.Operator):
         def avisar():
             hecho[0] += 1
             wm.progress_update(hecho[0])
-        n = agarre.arreglar(arm, otro, ts, "lr", agarre.CERRAR.get(p.toque, 0.0), avisar)
+        n = agarre.arreglar(arm, otro, ts, "lr", agarre.CERRAR.get(p.toque, 0.0), avisar, agarre.pesos_del_tramo(arm, "lr", ts))
         wm.progress_end()
         context.scene.frame_set(context.scene.frame_current)
         self.report({"INFO"}, "Listo: acomode las manos en %d cuadros" % n if n else "Las manos no tocaban al otro en ese tramo")

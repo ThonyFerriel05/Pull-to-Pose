@@ -327,11 +327,217 @@ class Mano:
                         falta -= g
                 G[n] = Rj0.T @ Rj
                 Rp, pp, yp = Rj, pj, Rj[:, 1]
+            if not pulgar:
+                self._levantar(campo, d, raiz[d[0]], self._ejes_dedo(d, R, raiz[d[0]][0])[1], G, permiso)
+        return G, self.tocan(campo, R, p, G)
+
+    def _levantar(self, campo, d, raiz, eje, G, permiso):
+        """Si la punta todavia entra, se levanta el dedo entero desde el nudillo: ahi si se puede estirar un poco para atras."""
+        L = self.hay[d[0]]
+        pj, Rj0 = raiz[1] + raiz[0] @ L[:3, 3], raiz[0] @ L[:3, :3]
+        Rj, P, M = Rj0 @ G[d[0]], [self.puntos[d[0]]], np.eye(4)
+        for n in d[1:]:
+            g = np.eye(4)
+            g[:3, :3] = G[n]
+            M = M @ self.hay[n] @ g
+            P.append(self.puntos[n] @ M[:3, :3].T + M[:3, 3])
+        P = np.concatenate(P)
+        va = np.linspace(0, -.6, 7)
+        Ra = C.exp_rot(eje[None] * va[:, None]) @ Rj
+        hs = (AIRE - permiso - campo.mide((np.einsum("nij,kj->nki", Ra, P) + pj).reshape(-1, 3))[0]).reshape(len(va), -1).max(1)
+        if hs[0] <= .002:
+            return
+        i = next((i for i, h in enumerate(hs) if h <= .001), None)
+        if i is None:
+            a = va[int(hs.argmin())]
+        else:                                           # entre dos muestras, a ojo de buen cubero
+            a = va[i - 1] + (va[i] - va[i - 1]) * min(1.0, (hs[i - 1] - .001) / max(hs[i - 1] - hs[i], 1e-9))
+        G[d[0]] = Rj0.T @ C.exp_rot((eje * a)[None])[0] @ Rj
+
+    def tocan(self, campo, R, p, G):
+        """Puntas de los dedos que estan apoyadas."""
+        r, raiz = [], self._raices(R, p, G)
+        for d in self.dedos:
+            Rp, pp = raiz[d[0]]
+            for n in d:
+                L = self.hay[n]
+                pp, Rp = pp + Rp @ L[:3, 3], Rp @ L[:3, :3] @ G[n]
             P = self.puntos[d[-1]] @ Rp.T + pp
             s, _n = campo.mide(P)
             if s.min() < .012:
-                toca.append(tuple(P[int(s.argmin())]))
-        return G, toca
+                r.append(tuple(P[int(s.argmin())]))
+        return r
+
+    # ---- como agarra una mano de verdad (radianes; de estudios de anatomia y de movimiento, ver README)
+    TOPE = (1.45, 1.80, 1.18)                           # nudillo, medio y punta: lo mas que se doblan
+    COMODA = {"index": (.45, .70), "middle": (.55, .80), "ring": (.62, .85), "pinky": (.70, .85)}      # si no llega a tocar
+    PUNTA = {"index": .75, "middle": .72, "ring": .66, "pinky": .60}         # la punta acompana al tramo del medio
+    PULGAR = ((.95, .55), (.75, .30), (.95, .40))       # tope y comodo: rueda hacia la palma, y despues se dobla
+
+    def _lateral(self, R, y0, cara):
+        """Cuanto se abre un dedo hacia el costado respecto al medio de la mano."""
+        ym = np.zeros(3)
+        for d in self.dedos:
+            if not d[0].startswith("thumb"):
+                ym += R @ self.base[d[0]][:3, :3] @ self.hay[d[0]][:3, 1]
+        ym -= (ym @ cara) * cara
+        return math.atan2(float(np.cross(ym, y0) @ cara), float(ym @ y0))
+
+    def abierta(self):
+        """La mano que se prepara: dedos casi rectos y separados, pulgar afuera."""
+        R, G = np.eye(3), {}
+        for d in self.dedos:
+            Rp = self.base[d[0]][:3, :3]
+            if d[0].startswith("thumb"):
+                y, t = np.array([0.0, 1.0, 0.0]), Rp @ self.hay[d[0]][:3, 1]
+                eje = y * (1 if np.cross(y, t) @ self.cara > 0 else -1)
+                for k, n in enumerate(d):
+                    Rj0 = Rp @ self.hay[n][:3, :3]
+                    Rj = C.exp_rot((eje * .12)[None])[0] @ Rj0 if k == 0 else Rj0
+                    G[n], Rp = Rj0.T @ Rj, Rj
+                continue
+            yp, eje = self._ejes_dedo(d, R, Rp)
+            gira = C.exp_rot((self.cara * self._lateral(R, yp, self.cara) * .7)[None])[0]
+            yp, eje = gira @ yp, gira @ eje
+            for k, n in enumerate(d):
+                Rj0 = Rp @ self.hay[n][:3, :3]
+                Rj = gira @ Rj0 if k == 0 else Rj0
+                y = Rj[:, 1]
+                f = math.atan2(float(np.cross(yp, y) @ eje), float(yp @ y))
+                Rj = C.exp_rot((eje * ((.05, .22, .12)[min(k, 2)] - f))[None])[0] @ Rj
+                G[n], Rp, yp = Rj0.T @ Rj, Rj, Rj[:, 1]
+        return G
+
+    def agarrar(self, campo, R, p):
+        """Cierra la mano sobre lo que tiene adelante: los dedos primero, y el pulgar del otro lado, como una pinza."""
+        G, propios, cara = {}, [], R @ self.cara
+        n_bis = 4 if self.fino > 9 else 3
+        def busca(puntos, pj, Rb, eje, desde, hasta, otros=None):
+            """Angulo en el que toca, entre desde y hasta. None si no llega."""
+            def hondos(va):
+                Ra = C.exp_rot(eje[None] * np.asarray(va, float)[:, None]) @ Rb
+                P = np.einsum("nij,kj->nki", Ra, puntos) + pj
+                h = AIRE - campo.mide(P.reshape(-1, 3))[0]
+                if otros is not None:
+                    q = P.reshape(-1, 3)
+                    h = np.maximum(h, .005 - np.sqrt(((q[:, None] - otros[None]) ** 2).sum(2).min(1)))
+                return h.reshape(len(P), -1).max(1)
+            va = np.linspace(desde, hasta, self.fino + 2)
+            hs = hondos(va)
+            i = next((i for i, h in enumerate(hs) if h > 1e-3), None)
+            if i is None:
+                return None
+            if i == 0:
+                return desde
+            lo, hi = va[i - 1], va[i]
+            for _ in range(n_bis):
+                m = (lo + hi) / 2
+                lo, hi = (m, hi) if hondos([m])[0] <= 1e-3 else (lo, m)
+            return float(lo)
+        def comodo(f, c, tope):
+            """Lo que tendria que cerrarse demasiado para tocar se queda en la curva comoda, sin saltos entre un caso y otro."""
+            if f is None:
+                return c
+            if f <= c:
+                return f
+            return c + (f - c) * (1 - _s(((f - c) / (tope - c) - .7) / .3))
+        raiz = self._raices(R, p, G)
+        largos = [d for d in self.dedos if not d[0].startswith("thumb")]
+        for d in largos:
+            tipo, garra = d[0].split("_")[0], len(d) == 2         # con dos tramos es una garra: engancha mas
+            Rp, pp = raiz[d[0]]
+            yp, eje = self._ejes_dedo(d, R, Rp)
+            gira = C.exp_rot((-cara * self._lateral(R, yp, cara) * .55)[None])[0]        # al cerrar, los dedos se juntan
+            yp, eje, medio = gira @ yp, gira @ eje, 0.0
+            for k, n in enumerate(d):
+                L = self.hay[n]
+                pj, Rj0 = pp + Rp @ L[:3, 3], Rp @ L[:3, :3]
+                Rb = gira @ Rj0 if k == 0 else Rj0
+                y = Rb[:, 1]
+                f0 = math.atan2(float(np.cross(yp, y) @ eje), float(yp @ y))
+                kk = min(k, 2)
+                if kk < 2:
+                    c = busca(self.puntos[n], pj, Rb, eje, self.ABRE[kk] - f0, self.TOPE[kk] - f0)
+                    como = self.COMODA.get(tipo, (.55, .8))[kk] + (.3 if garra and kk else 0)
+                    f = comodo(None if c is None else c + f0, como, self.TOPE[kk])
+                    medio = f
+                else:                                   # la punta no se dobla sola: sigue al tramo del medio
+                    quiere = min(self.TOPE[2], medio * self.PUNTA.get(tipo, .7))
+                    c = busca(self.puntos[n], pj, Rb, eje, self.ABRE[2] - f0, max(quiere, self.ABRE[2] + .02) - f0)
+                    f = quiere if c is None else c + f0
+                Rj = C.exp_rot((eje * (f - f0))[None])[0] @ Rb
+                G[n] = Rj0.T @ Rj
+                propios.append(self.puntos[n] @ Rj.T + pj)
+                Rp, pp, yp = Rj, pj, Rj[:, 1]
+        for d in self.dedos:
+            if not d[0].startswith("thumb"):
+                continue
+            Rp, pp = raiz[d[0]]
+            nud = np.mean([(self.base[x[0]] @ self.hay[x[0]])[:3, 3] for x in largos], axis=0)
+            frente = p + R @ (nud * .95) + cara * .4 * np.linalg.norm(nud)          # adonde se cierran los otros dedos
+            otros = np.concatenate(propios)
+            for k, n in enumerate(d):
+                L, kk = self.hay[n], min(k, 2)
+                pj, Rj0 = pp + Rp @ L[:3, 3], Rp @ L[:3, :3]
+                # al rodar o doblar un tramo, los que siguen van con el
+                P, M = [self.puntos[n]], np.eye(4)
+                for x in d[k + 1:]:
+                    M = M @ self.hay[x]
+                    P.append(self.puntos[x] @ M[:3, :3].T + M[:3, 3])
+                P = np.concatenate(P)
+                if k == 0:
+                    eje = R[:, 1] * (1 if np.cross(R[:, 1], Rj0[:, 1]) @ cara > 0 else -1)
+                else:
+                    eje = np.cross(Rj0[:, 1], frente - pj)
+                    x = np.linalg.norm(eje)
+                    if x < 1e-6:
+                        G[n] = np.eye(3)
+                        Rp, pp = Rj0, pj
+                        continue
+                    eje = eje / x
+                tope, c0 = self.PULGAR[kk]
+                a = comodo(busca(P, pj, Rj0, eje, -.3 if k == 0 else -.1, tope, otros), c0, tope)
+                Rj = C.exp_rot((eje * a)[None])[0] @ Rj0
+                G[n] = Rj0.T @ Rj
+                Rp, pp = Rj, pj
+        return G
+
+
+def _entre(Ga, Gb, w):
+    """Formas de mano intermedias: w=0 es Ga, w=1 es Gb."""
+    if w <= 0:
+        return dict(Ga)
+    return {n: g @ C.exp_rot(C.log_rot((g.T @ Gb[n])[None]) * min(w, 1.0))[0] if n in Gb else g for n, g in Ga.items()}
+
+
+def _s(x):
+    x = min(1.0, max(0.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def _apertura(ts, toca):
+    """Cuanto se abre la mano en cada cuadro. Al ir a agarrar se abre del todo cerca de los dos tercios del camino y recien
+    despues cierra; al soltar se abre un momento."""
+    o, dentro = np.zeros(len(ts)), toca > .5
+    for i in range(1, len(ts)):
+        if dentro[i] and not dentro[i - 1]:             # llega
+            k = i - 1
+            while k >= 0 and not dentro[k]:
+                k -= 1
+            n = min(14, ts[i] - ts[k + 1])
+            if n < 3:
+                continue
+            for q in range(k + 1, i):
+                u = 1 - (ts[i] - ts[q]) / n
+                if u > 0:
+                    o[q] = max(o[q], _s(u / .67) if u < .67 else 1 - .35 * _s((u - .67) / .33))
+        elif dentro[i - 1] and not dentro[i]:           # suelta
+            for q in range(i, len(ts)):
+                u = (ts[q] - ts[i] + 1) / 9
+                if u >= 1 or dentro[q]:
+                    break
+                o[q] = max(o[q], .75 * (_s(u / .35) if u < .35 else 1 - _s((u - .35) / .65)))
+    return o
 
 
 def _liso(X, ts, sigma):
@@ -441,28 +647,37 @@ def arreglar(arm, otro, ts, lados, cerrar=0.0, avisar=None, pesos=None):
         dd = []
         for k, m in enumerate(manos):
             j = e.id[m.hueso]
-            g, toca = m.dedos_a_la_piel(cs[k], Rn[j], Hn[j], gs[k], cerrar)
-            dd.append({n: C.log_rot((gs[k][n].T @ g[n])[None])[0] for n in g})
+            if cerrar:
+                s, _n = cs[k].mide(m.palma @ Rn[j].T + Hn[j])
+                cerca = 1 - _s((float(s.min()) - .015) / .045)
+                dd.append((cerca, m.agarrar(cs[k], Rn[j], Hn[j]) if cerca > .01 else None))
+            else:
+                g, _t = m.dedos_a_la_piel(cs[k], Rn[j], Hn[j], gs[k], 0.0)
+                dd.append({n: C.log_rot((gs[k][n].T @ g[n])[None])[0] for n in g})
         nuevos.append((sol, dd))
         if avisar:
             avisar()
     # los dedos, suaves en el tiempo
     for k, m in enumerate(manos):
-        for d in m.dedos:
-            for n in d:
-                X = _liso(np.array([x[1][k][n] for x in nuevos]), ts, 1.2)
-                for i in range(len(ts)):
-                    nuevos[i][1][k][n] = X[i]
-        if cerrar:                                      # agarrando, los dedos tampoco vibran
-            W = np.exp(-(np.subtract.outer(np.asarray(ts, float), ts)) ** 2 / (2 * 3.0 ** 2)) * (firmes[k][None] + 1e-6)
-            W /= W.sum(1, keepdims=True)
+        if cerrar:
+            toca = _liso(np.array([x[1][k][0] for x in nuevos]), ts, .9)
+            hay = [i for i, x in enumerate(nuevos) if x[1][k][1] is not None]
+            abre, lejos = _apertura(ts, toca), m.abierta()
+            cierre = {}
+            if hay:                                     # mientras agarra, los dedos no vibran
+                W = np.exp(-(np.asarray(ts, float)[:, None] - np.asarray(ts, float)[hay][None]) ** 2 / (2 * 2.2 ** 2)) * (toca[hay][None] + 1e-6) + 1e-30
+                W /= W.sum(1, keepdims=True)
+                cierre = {n: _prom_giros(np.array([nuevos[i][1][k][1][n] for i in hay]), W) for d in m.dedos for n in d}
+            for i, x in enumerate(nuevos):
+                G0 = datos[i][5][k]
+                G = _entre(_entre(G0, lejos, abre[i]), {n: v[i] for n, v in cierre.items()}, toca[i])
+                x[1][k] = {n: C.log_rot((G0[n].T @ G[n])[None])[0] for n in G0}
+        else:
             for d in m.dedos:
                 for n in d:
-                    G0 = np.array([x[5][k][n] for x in datos])
-                    X = G0 @ C.exp_rot(np.array([x[1][k][n] for x in nuevos]))
-                    X = X @ C.exp_rot(C.log_rot(np.swapaxes(X, 1, 2) @ _prom_giros(X, W)) * firmes[k][:, None])
-                    for i, v in enumerate(C.log_rot(np.swapaxes(G0, 1, 2) @ X)):
-                        nuevos[i][1][k][n] = v
+                    X = _liso(np.array([x[1][k][n] for x in nuevos]), ts, 1.2)
+                    for i in range(len(ts)):
+                        nuevos[i][1][k][n] = X[i]
         # y una ultima pasada que solo abre: lo que el promedio haya vuelto a meter, sale
         j = e.id[m.hueso]
         for i, (sol, dd) in enumerate(nuevos):
@@ -505,6 +720,13 @@ def cuadros_del_tramo(arm, lados, ini, fin):
     return list(range(c[0], c[-1] + 1)) if c else []
 
 
+def pesos_del_tramo(arm, lados, ts, n=5):
+    """El arreglo entra y sale de a poco en los bordes del tramo, salvo donde empieza o termina la animacion."""
+    c = cuadros_con_clave(arm, lados, -10 ** 6, 10 ** 6)
+    antes, despues = c[0] < ts[0], c[-1] > ts[-1]
+    return {t: _s(min((t - ts[0] + 1) / n if antes else 1, (ts[-1] - t + 1) / n if despues else 1)) for t in ts}
+
+
 def cuadros_con_clave(arm, lados, ini, fin):
     hs = [h + "_" + l for l in lados for h in ("upperarm", "lowerarm", "hand")] + ["pelvis", "spine_05"]
     r = set()
@@ -537,7 +759,7 @@ class Contacto:
         self.permiso = max(0.0, AIRE - float(s.min()))
         self.permiso_d = max(self.permiso, .25)
         self.estado, self.puntas, self.destino, self.corrio, self.quieto = "", [], None, 0.0, True
-        self.vuelta = np.zeros(3)
+        self.vuelta, self.lejos = np.zeros(3), m.abierta()
         m.aligerar()
 
     def _cerca(self, w):
@@ -606,7 +828,24 @@ class Contacto:
             self.puntas, self.quieto = [], True
             self.estado = "ADENTRO" if s.min() < -.01 else ""
             return
-        G, self.puntas = m.dedos_a_la_piel(c, self.R, w, self.G0, CERRAR[self.modo], self.permiso_d)
+        if self.modo == "AGARRA":                       # lejos queda como estaba, al acercarse se abre y al llegar cierra
+            g = float(s.min())
+            toca = 1 - _s((g - .015) / .045)
+            G = _entre(self.G0, self.lejos, _s((.15 - g) / .07))
+            if toca > .01:
+                G = _entre(G, m.agarrar(c, self.R, w), toca)
+            if toca > .97:                              # ya esta cerrada sobre la piel: alcanza con levantar lo que haya quedado adentro
+                raiz = m._raices(self.R, w, G)
+                for d in m.dedos:
+                    if not d[0].startswith("thumb"):
+                        m._levantar(c, d, raiz[d[0]], m._ejes_dedo(d, self.R, raiz[d[0]][0])[1], G, self.permiso_d)
+                self.puntas = m.tocan(c, self.R, w, G)
+            elif g > .16:
+                self.puntas = []
+            else:
+                G, self.puntas = m.dedos_a_la_piel(c, self.R, w, G, 0.0, self.permiso_d)
+        else:
+            G, self.puntas = m.dedos_a_la_piel(c, self.R, w, self.G0, 0.0, self.permiso_d)
         falta = 0.0
         for n, g in G.items():
             if not ya:                                  # los dedos van de a poco: no saltan de una forma a otra
