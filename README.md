@@ -22,6 +22,8 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 7. Haz clic en una mano y aparecen **Puño**, **Abierta** y **Relajada**. Si te acercas, verás un punto en cada dedo: jálalo para doblarlo, estirarlo o abrirlo.
 8. El cuadrito junto a cada parte la fija (lleno) o la suelta (vacío). Los aros giran la parte elegida.
 
+**Huesos anchos** muestra u oculta los huesos dibujados encima de los dos personajes. También puedes jalar los de tu personaje. Es solo un dibujo: el esqueleto no cambia.
+
 ### Mover al personaje entero
 
 Debajo de cada personaje hay un círculo en el piso; el triángulo muestra hacia dónde mira.
@@ -81,6 +83,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `peso.py`: inercia del torso, la cabeza, los brazos y la cadera.
 - `uefn.py` y `esqueletos.py`: la revisión para UEFN y los huesos que espera.
+- `huesos.py`: el dibujo de los huesos anchos.
 - `piso.py`: el círculo que mueve y gira al personaje entero.
 - `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
 

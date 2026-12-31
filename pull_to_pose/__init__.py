@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso, uefn
+from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso, uefn, huesos
 from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
@@ -236,7 +236,13 @@ def bajo_mouse(context, xy, cuerpo=False):
             return ("piso", (o.name, "girar"))
         if a_linea(m, [V.location_3d_to_region_2d(region, rv3d, p) for p in piso.aro(o)]) < 8 * s:
             return ("piso", (o.name, "mover"))
-    return rayo(context, arm, xy) if cuerpo else None
+    if not cuerpo:
+        return None
+    if context.window_manager.pull_to_pose.huesos:
+        h = huesos.bajo_mouse(region, rv3d, arm, m)
+        if h:
+            return ("cuerpo", h)
+    return rayo(context, arm, xy)
 
 
 def rayo(context, arm, xy):
@@ -295,6 +301,8 @@ def dibujar():
     s = esc(context)
     fj = fijos(arm)
     gpu.state.blend_set("ALPHA")
+    if context.window_manager.pull_to_pose.huesos:
+        huesos.dibujar(region, rv3d, arm, parejas(arm))
     sh = gpu.shader.from_builtin("UNIFORM_COLOR")
     if not E.jalando:
         dibujar_piso(region, rv3d, sh, s, arm)
@@ -1058,6 +1066,9 @@ class PosarAjustes(bpy.types.PropertyGroup):
         name="El c\u00edrculo del piso mueve", default="TODA", update=al_cambiar,
         items=(("TODA", "Toda la animaci\u00f3n", "Cambia de lugar al personaje en todos los cuadros"),
                ("CUADRO", "Este cuadro", "Lo mueve solo aqui, para que avance o gire de un cuadro a otro")))
+    huesos: bpy.props.BoolProperty(
+        name="Huesos anchos", default=True, update=al_cambiar,
+        description="Dibuja los huesos anchos encima de los dos personajes. Tambi\u00e9n puedes jalarlos. No cambia el esqueleto")
     iman: bpy.props.BoolProperty(
         name="Agarrar al soltar en el cuello", default=True,
         description="Si llevas una mano al cuello del otro y la sueltas ahi, lo agarra sola y el otro reacciona")
@@ -1106,6 +1117,8 @@ class POSAR_PT_panel(bpy.types.Panel):
         f.enabled = not calcula
         f.scale_y = 2
         f.operator("posar.modo", text="Terminar" if E.activo else "Posar", icon="CHECKMARK" if E.activo else "ARMATURE_DATA", depress=E.activo)
+        if E.activo:
+            c.prop(p, "huesos", icon="BONE_DATA", toggle=True)
         if E.activo and E.elegido in ("mano_l", "mano_r"):
             lado = E.elegido[-1]
             k = c.column(align=True)
