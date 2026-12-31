@@ -22,7 +22,7 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 7. Haz clic en una mano y aparecen **Puño**, **Abierta** y **Relajada**. Si te acercas, verás un punto en cada dedo: jálalo para doblarlo, estirarlo o abrirlo.
 8. El cuadrito junto a cada parte la fija (lleno) o la suelta (vacío). Los aros giran la parte elegida.
 
-**Huesos anchos** muestra u oculta los huesos dibujados encima de los dos personajes. También puedes jalar los de tu personaje. Es solo un dibujo: el esqueleto no cambia.
+**Huesos anchos** cambia los huesos delgados de los dos personajes por anchos, también fuera de Posar. Al posar, el hueso bajo el mouse se pone verde y lo puedes jalar. Cambia solo cómo se ven: pasan igual a UEFN.
 
 ### Mover al personaje entero
 

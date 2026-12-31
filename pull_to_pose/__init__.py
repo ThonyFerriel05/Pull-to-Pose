@@ -43,6 +43,7 @@ class Estado:
     piso = False            # lo ultimo que se uso fue el circulo del piso
     blanco = None           # nombre del que se agarraria si sueltas ahora
     contacto = None         # (estado, lugar de la mano, puntas que tocan) mientras se jala
+    finos = False           # apagaste los huesos anchos: Posar no los vuelve a prender
     vista = 0               # la vista 3D donde se posa; las demas quedan limpias
 
 
@@ -236,13 +237,11 @@ def bajo_mouse(context, xy, cuerpo=False):
             return ("piso", (o.name, "girar"))
         if a_linea(m, [V.location_3d_to_region_2d(region, rv3d, p) for p in piso.aro(o)]) < 8 * s:
             return ("piso", (o.name, "mover"))
-    if not cuerpo:
-        return None
     if context.window_manager.pull_to_pose.huesos:
-        h = huesos.bajo_mouse(region, rv3d, arm, m)
+        h = huesos.bajo_mouse(region, rv3d, arm, m, 9 * s)
         if h:
-            return ("cuerpo", h)
-    return rayo(context, arm, xy)
+            return ("cuerpo", h) if cuerpo else ("hueso", h[0])
+    return rayo(context, arm, xy) if cuerpo else None
 
 
 def rayo(context, arm, xy):
@@ -302,7 +301,7 @@ def dibujar():
     fj = fijos(arm)
     gpu.state.blend_set("ALPHA")
     if context.window_manager.pull_to_pose.huesos:
-        huesos.dibujar(region, rv3d, arm, parejas(arm))
+        huesos.dibujar(region, rv3d, arm, parejas(arm), E.sobre[1] if E.sobre and E.sobre[0] == "hueso" else None)
     sh = gpu.shader.from_builtin("UNIFORM_COLOR")
     if not E.jalando:
         dibujar_piso(region, rv3d, sh, s, arm)
@@ -457,6 +456,8 @@ class POSAR_OT_modo(bpy.types.Operator):
         if context.mode not in {"OBJECT", "POSE"}:
             bpy.ops.object.mode_set(mode="OBJECT")
         E.activo, E.arm = True, arm.name
+        if not E.finos:
+            huesos.poner(True)
         E.vista = context.area.as_pointer() if context.area and context.area.type == "VIEW_3D" else 0
         sc = context.scene
         if sc.pull_to_pose_rival in (None, arm):        # si hay un solo personaje mas, es ese
@@ -1038,6 +1039,12 @@ def al_cambiar(self, context):
     refrescar()
 
 
+def cambiar_huesos(self, si):
+    E.finos = not si
+    huesos.poner(si)
+    refrescar()
+
+
 class PosarAjustes(bpy.types.PropertyGroup):
     hand_l: bpy.props.BoolProperty(name="Mano izq.", default=False, update=al_cambiar)
     hand_r: bpy.props.BoolProperty(name="Mano der.", default=False, update=al_cambiar)
@@ -1067,8 +1074,8 @@ class PosarAjustes(bpy.types.PropertyGroup):
         items=(("TODA", "Toda la animaci\u00f3n", "Cambia de lugar al personaje en todos los cuadros"),
                ("CUADRO", "Este cuadro", "Lo mueve solo aqui, para que avance o gire de un cuadro a otro")))
     huesos: bpy.props.BoolProperty(
-        name="Huesos anchos", default=True, update=al_cambiar,
-        description="Dibuja los huesos anchos encima de los dos personajes. Tambi\u00e9n puedes jalarlos. No cambia el esqueleto")
+        name="Huesos anchos", get=lambda self: huesos.anchos(), set=cambiar_huesos,
+        description="Muestra los huesos anchos en vez de delgados, para verlos y elegirlos f\u00e1cil. Pasan igual a UEFN")
     iman: bpy.props.BoolProperty(
         name="Agarrar al soltar en el cuello", default=True,
         description="Si llevas una mano al cuello del otro y la sueltas ahi, lo agarra sola y el otro reacciona")
@@ -1117,7 +1124,7 @@ class POSAR_PT_panel(bpy.types.Panel):
         f.enabled = not calcula
         f.scale_y = 2
         f.operator("posar.modo", text="Terminar" if E.activo else "Posar", icon="CHECKMARK" if E.activo else "ARMATURE_DATA", depress=E.activo)
-        if E.activo:
+        if yo and not puente.huesos_que_faltan(yo):
             c.prop(p, "huesos", icon="BONE_DATA", toggle=True)
         if E.activo and E.elegido in ("mano_l", "mano_r"):
             lado = E.elegido[-1]
