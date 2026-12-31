@@ -22,6 +22,15 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 7. Haz clic en una mano y aparecen **Puño**, **Abierta** y **Relajada**. Si te acercas, verás un punto en cada dedo: jálalo para doblarlo, estirarlo o abrirlo.
 8. El cuadrito junto a cada parte la fija (lleno) o la suelta (vacío). Los aros giran la parte elegida.
 
+### Mover al personaje entero
+
+Debajo de cada personaje hay un círculo en el piso; el triángulo muestra hacia dónde mira.
+
+- Arrastra el **círculo** para moverlo entero y la **bolita** de la espalda para girarlo. La pose no cambia.
+- En el panel eliges si mueve **Toda la animación** o solo **Este cuadro**, para que avance de un cuadro a otro.
+- Si hay un agarre, los dos se vuelven a acomodar solos.
+- No agrega huesos. Si el personaje tiene una raíz (`root`) animada, mueve esa; si no, la cadera.
+
 ### Ajustes de este agarre
 
 - **Agarra en** y **Suelta en**: los cuadros en que empieza y termina.
@@ -63,6 +72,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `choque.py`: contacto con el otro personaje, medido sobre su malla, y sus claves.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `peso.py`: inercia del torso, la cabeza, los brazos y la cadera.
+- `piso.py`: el círculo que mueve y gira al personaje entero.
 - `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
 
 ## De dónde salen los movimientos de la mano

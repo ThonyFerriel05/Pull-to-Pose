@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista
+from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso
 from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
@@ -40,6 +40,7 @@ class Estado:
     natural = None
     cuadro = None           # cuadro del ultimo paso de deshacer
     cuellos = ()            # cuellos donde se puede soltar la mano que se esta jalando
+    piso = False            # lo ultimo que se uso fue el circulo del piso
     blanco = None           # nombre del que se agarraria si sueltas ahora
     contacto = None         # (estado, lugar de la mano, puntas que tocan) mientras se jala
     vista = 0               # la vista 3D donde se posa; las demas quedan limpias
@@ -177,6 +178,21 @@ def pos_seguro(q, r, s):
     return Vector((q.x + (r + 9) * s, q.y + (r + 9) * s))
 
 
+def parejas(arm):
+    return [o for o in otros(arm) if not puente.huesos_que_faltan(o)]
+
+
+def a_linea(m, q):
+    """Distancia en pixeles del mouse a una linea de puntos."""
+    r = 1e9
+    for a, b in zip(q, q[1:]):
+        if a is not None and b is not None:
+            ab = b - a
+            u = max(0, min(1, (m - a).dot(ab) / max(ab.length_squared, 1e-6)))
+            r = min(r, (a + ab * u - m).length)
+    return r
+
+
 def bajo_mouse(context, xy, cuerpo=False):
     """Que hay bajo el mouse. Primero el seguro, luego los puntos, los aros y al final el cuerpo."""
     arm = personaje()
@@ -209,16 +225,17 @@ def bajo_mouse(context, xy, cuerpo=False):
     for k, (eje, pts) in enumerate(ar):
         canto = 6 * s * (1 - abs(eje.dot(vista)))       # donde se cruzan dos aros, gana el que se ve de frente
         q = [V.location_3d_to_region_2d(region, rv3d, p) for p in pts]
-        for a, b in zip(q, q[1:]):
-            if a is None or b is None:
-                continue
-            ab = b - a
-            u = max(0, min(1, (m - a).dot(ab) / max(ab.length_squared, 1e-6)))
-            d = (a + ab * u - m).length
-            if d < 7 * s and (mejor is None or d + canto < mejor[0]):
-                mejor = (d + canto, k)
+        d = a_linea(m, q)
+        if d < 7 * s and (mejor is None or d + canto < mejor[0]):
+            mejor = (d + canto, k)
     if mejor:
         return ("aro", mejor[1])
+    for o in [arm] + parejas(arm):                      # el circulo del piso, de los dos
+        q = V.location_3d_to_region_2d(region, rv3d, piso.manija(o)[1])
+        if q is not None and (q - m).length < 11 * s:
+            return ("piso", (o.name, "girar"))
+        if a_linea(m, [V.location_3d_to_region_2d(region, rv3d, p) for p in piso.aro(o)]) < 8 * s:
+            return ("piso", (o.name, "mover"))
     return rayo(context, arm, xy) if cuerpo else None
 
 
@@ -280,6 +297,7 @@ def dibujar():
     gpu.state.blend_set("ALPHA")
     sh = gpu.shader.from_builtin("UNIFORM_COLOR")
     if not E.jalando:
+        dibujar_piso(region, rv3d, sh, s, arm)
         centro, ar = aros(context, arm, region, rv3d)
         vista = rv3d.view_rotation @ Vector((0, 0, 1))
         for k, (eje, pts) in enumerate(ar):
@@ -329,11 +347,33 @@ def dibujar():
     blf.size(0, 13 * s)
     blf.color(0, 1, 1, 1, .9)
     blf.position(0, 60 * s, 18 * s, 0)
-    blf.draw(0, "Esc cancela" if E.jalando else "Jala un punto o el cuerpo.   Cuadrito blanco = esa parte no se mueve.")
+    pr = context.window_manager.pull_to_pose
+    if E.sobre and E.sobre[0] == "piso":
+        blf.draw(0, "%s a %s entero: %s.   Esc cancela." % ("Gira" if E.sobre[1][1] == "girar" else "Mueve", E.sobre[1][0], "toda la animaci\u00f3n" if pr.piso == "TODA" else "solo este cuadro"))
+    else:
+        blf.draw(0, "Esc cancela" if E.jalando else "Jala un punto o el cuerpo.   Cuadrito blanco = esa parte no se mueve.")
     gpu.state.blend_set("NONE")
 
 
 AVISO = {"AGARRA": ("Agarra", (.3, 1, .45)), "RESBALA": ("Resbala", (1, .85, .2)), "ADENTRO": ("Lo atraviesa", (1, .3, .3)), "EMPUJA": ("Empuja", (1, .6, .15))}
+
+
+def dibujar_piso(region, rv3d, sh, s, arm):
+    for o in [arm] + parejas(arm):
+        q = [V.location_3d_to_region_2d(region, rv3d, p) for p in piso.aro(o)]
+        enc = E.sobre[1][1] if E.sobre and E.sobre[0] == "piso" and E.sobre[1][0] == o.name else ""
+        c = (.35, .8, 1) if o == arm else (.8, .8, .85)
+        if None not in q:
+            linea(q, (0, 0, 0, .45), 5 * s)
+            linea(q, (*c, 1 if enc == "mover" else .75), (4.5 if enc == "mover" else 2.5) * s)
+        t = [V.location_3d_to_region_2d(region, rv3d, p) for p in piso.flecha(o)]
+        a = [V.location_3d_to_region_2d(region, rv3d, p) for p in piso.manija(o)]
+        if None not in t and None not in a:
+            linea(a, (*c, .75), 2.5 * s)
+            sh.bind()
+            poli(sh, t, (*c, .85))
+            poli(sh, forma(a[1], (9.5 if enc == "girar" else 7.5) * s, 20), (.05, .05, .07, .9))
+            poli(sh, forma(a[1], (7.5 if enc == "girar" else 5.5) * s, 20), (1, 1, 1, 1) if enc == "girar" else (*c, 1))
 
 
 def cartel(sh, q, r, texto, c, ancho, s):
@@ -382,7 +422,7 @@ def refrescar():
 def apagar():
     E.activo = False
     E.elegido = E.sobre = E.jalando = E.contacto = E.blanco = None
-    E.cuellos = ()
+    E.cuellos, E.piso = (), False
     if E.dibujo is not None:
         bpy.types.SpaceView3D.draw_handler_remove(E.dibujo, "WINDOW")
         E.dibujo = None
@@ -457,7 +497,7 @@ class POSAR_OT_jalar(bpy.types.Operator):
         if b is None:
             return {"PASS_THROUGH"}
         tipo, dato = b
-        if tipo == "dedo":                              # lo atiende posar.dedo
+        if tipo in ("dedo", "piso"):                    # los atienden posar.dedo y posar.piso
             return {"PASS_THROUGH"}
         if tipo == "seguro":
             pr, m = context.window_manager.pull_to_pose, FIJA[dato]
@@ -467,6 +507,7 @@ class POSAR_OT_jalar(bpy.types.Operator):
         if context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
         self.xy0, self.movio, self.eje = xy, False, None
+        E.piso = False
         Mi = arm.matrix_world.inverted()
         if tipo == "aro":
             hueso = PUNTOS[E.elegido][0]
@@ -650,6 +691,95 @@ class POSAR_OT_jalar(bpy.types.Operator):
         E.cuellos = ()
         refrescar()
         return r
+
+
+class POSAR_OT_piso(bpy.types.Operator):
+    """Arrastra el circulo del piso para mover al personaje entero, o la bolita para girarlo. La pose no cambia"""
+    bl_idname = "posar.piso"
+    bl_label = "Posar: mover entero"
+    bl_options = {"UNDO", "INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return E.activo and pista.Calcula.libre() and context.region_data is not None and personaje() is not None
+
+    def invoke(self, context, event):
+        xy = Vector((event.mouse_region_x, event.mouse_region_y))
+        b = bajo_mouse(context, xy)
+        if b is None or b[0] != "piso":
+            return {"PASS_THROUGH"}
+        if context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+        E.sobre, E.piso, E.elegido = b, True, None
+        self.quien, self.modo = b[1]
+        o = bpy.data.objects[self.quien]
+        self.region, self.rv3d, self.area = context.region, context.region_data, context.area
+        self.antes, self.centro = puente.copia(o), piso.lugar(o)[0]
+        self.xy0, self.movio, self.corrido, self.giro = xy, False, Vector((0, 0, 0)), 0.0
+        self.p0 = self.en_piso(xy)
+        self.previo = self.p0 - self.centro
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def en_piso(self, xy):
+        """Donde toca el piso el mouse. Si la camara mira casi de costado, se usa el plano de la pantalla."""
+        d = V.region_2d_to_vector_3d(self.region, self.rv3d, xy)
+        if abs(d.z) > .12:
+            o = V.region_2d_to_origin_3d(self.region, self.rv3d, xy)
+            return o + d * ((self.centro.z - o.z) / d.z)
+        p = V.region_2d_to_location_3d(self.region, self.rv3d, xy, self.centro)
+        return Vector((p.x, p.y, self.centro.z))
+
+    def modal(self, context, event):
+        o = bpy.data.objects.get(self.quien)
+        if o is None:
+            return {"CANCELLED"}
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+            puente.restaurar(o, self.antes)
+            refrescar()
+            return {"CANCELLED"}
+        if event.type == "MOUSEMOVE":
+            xy = Vector((event.mouse_x - self.region.x, event.mouse_y - self.region.y))
+            if self.movio or (xy - self.xy0).length >= 2:
+                self.movio = True
+                p = self.en_piso(xy)
+                if self.modo == "mover":
+                    self.corrido = p - self.p0
+                elif abs(V.region_2d_to_vector_3d(self.region, self.rv3d, xy).z) > .12:
+                    v = p - self.centro
+                    if v.length > 1e-3:
+                        self.giro += math.atan2(self.previo.x * v.y - self.previo.y * v.x, self.previo.x * v.x + self.previo.y * v.y)
+                        self.previo = v
+                else:
+                    self.giro = (xy.x - self.xy0.x) * .01
+                piso.mostrar(o, self.antes, piso.cambio(self.centro, self.corrido, self.giro))
+                self.area.tag_redraw()
+        if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if not self.movio:
+                refrescar()
+                return {"CANCELLED"}
+            return self.guardar(context, o)
+        return {"RUNNING_MODAL"}
+
+    def guardar(self, context, o):
+        sc, pr = context.scene, context.window_manager.pull_to_pose
+        toda, c = pr.piso == "TODA", sc.frame_current
+        puente.restaurar(o, self.antes)
+        bpy.ops.ed.undo_push(message="Antes de mover al personaje")
+        E.cuadro = None
+        o = bpy.data.objects[self.quien]
+        pelea.asentar(sc)                               # lo que se retoco antes queda guardado en la animacion de la que parten los bloques
+        if not toda:
+            pelea.primera_clave(o, c)
+        if not piso.mover(o, self.centro, self.corrido, self.giro, None if toda else c, pr.vecinos):
+            piso.mostrar(o, self.antes, piso.cambio(self.centro, self.corrido, self.giro))      # sin animacion: solo cambia de lugar
+        else:
+            sc.frame_set(c)
+        for b in sc.pull_to_pose_pelea:                 # si estaba en un agarre, los dos se vuelven a acomodar
+            if o in (b.quien, b.a_quien) and (toda or b.desde - pelea.LLEGA - pr.vecinos <= c <= b.hasta + pelea.SUELTA + pr.vecinos):
+                pista._pendiente(b, context)
+        refrescar()
+        return {"FINISHED"}
 
 
 class POSAR_OT_dedo(bpy.types.Operator):
@@ -924,6 +1054,10 @@ class PosarAjustes(bpy.types.PropertyGroup):
                ("RESBALA", "Resbala", "La mano no entra en el otro: pasa por encima de su piel"),
                ("AGARRA", "Agarra", "La mano se apoya en el otro y cierra los dedos hasta tocarlo"),
                ("PASA", "Atraviesa", "No choca con nada, pero te avisa cuando la mano esta adentro")))
+    piso: bpy.props.EnumProperty(
+        name="El c\u00edrculo del piso mueve", default="TODA", update=al_cambiar,
+        items=(("TODA", "Toda la animaci\u00f3n", "Cambia de lugar al personaje en todos los cuadros"),
+               ("CUADRO", "Este cuadro", "Lo mueve solo aqui, para que avance o gire de un cuadro a otro")))
     iman: bpy.props.BoolProperty(
         name="Agarrar al soltar en el cuello", default=True,
         description="Si llevas una mano al cuello del otro y la sueltas ahi, lo agarra sola y el otro reacciona")
@@ -951,6 +1085,8 @@ def que_sigue(context, yo):
     if E.elegido in ("mano_l", "mano_r"):
         el = pista.contra(context, yo)
         return "Ll\u00e9vala al cuello del otro" if el and pista.cubierto(context.scene, yo, el) is None else "Jala los puntos de los dedos"
+    if E.piso:
+        return "C\u00edrculo: mover. Bolita: girar"
     return "Jala una mano, un pie o el cuerpo"
 
 
@@ -979,6 +1115,11 @@ class POSAR_PT_panel(bpy.types.Panel):
             for forma, nombre in (("PUNO", "Pu\u00f1o"), ("ABIERTA", "Abierta"), ("RELAJADA", "Relajada")):
                 o = f.operator("posar.dedos", text=nombre)
                 o.lado, o.forma = lado, forma
+        if E.activo and E.piso:
+            k = c.column(align=True)
+            k.enabled = not calcula
+            k.label(text="El c\u00edrculo del piso mueve:")
+            k.row(align=True).prop(p, "piso", expand=True)
         c.separator()
         if yo:
             el, hay = pista.contra(context, yo), [o for o in otros(yo) if not puente.huesos_que_faltan(o)]
@@ -1045,7 +1186,7 @@ def al_abrir(*_):
     apagar()
 
 
-CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedo, POSAR_OT_peso, POSAR_OT_dedos, POSAR_OT_seguros, POSAR_OT_quitar_empuje, POSAR_OT_arreglar_manos, POSAR_OT_sostener, POSAR_OT_limpiar, POSAR_OT_tramo_aqui, POSAR_PT_panel)
+CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedo, POSAR_OT_piso, POSAR_OT_peso, POSAR_OT_dedos, POSAR_OT_seguros, POSAR_OT_quitar_empuje, POSAR_OT_arreglar_manos, POSAR_OT_sostener, POSAR_OT_limpiar, POSAR_OT_tramo_aqui, POSAR_PT_panel)
 TECLAS = []
 
 
@@ -1069,6 +1210,7 @@ def register():
             km = kc.keymaps.new(name=nombre, space_type="EMPTY")
             TECLAS.append((km, km.keymap_items.new("posar.jalar", "LEFTMOUSE", "PRESS", head=True)))
             TECLAS.append((km, km.keymap_items.new("posar.dedo", "LEFTMOUSE", "PRESS", head=True)))
+            TECLAS.append((km, km.keymap_items.new("posar.piso", "LEFTMOUSE", "PRESS", head=True)))
             TECLAS.append((km, km.keymap_items.new("posar.mirar", "MOUSEMOVE", "ANY", any=True, head=True)))
 
 
