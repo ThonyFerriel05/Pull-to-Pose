@@ -217,10 +217,6 @@ class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
         if el is None or puente.huesos_que_faltan(el):
             self.report({"WARNING"}, "Elige a quien agarra en \"Otro personaje\"")
             return False
-        for o in (yo, el):
-            if pelea._viva(o)[0] is None:
-                self.report({"WARNING"}, "%s todav\u00eda no tiene animaci\u00f3n. Guarda una pose primero" % o.name)
-                return False
         c = sc.frame_current
         ya = next((i for i, b in enumerate(sc.pull_to_pose_pelea) if b.quien == yo and b.a_quien == el and b.desde <= c <= b.hasta), None)
         if ya is not None:
@@ -228,6 +224,7 @@ class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
             self.report({"WARNING"}, "En este cuadro ya hay un agarre. Mu\u00e9velo, o ve a otro cuadro para agregar uno nuevo")
             return False
         bpy.ops.ed.undo_push(message="Antes del bloque")
+        self.nuevos = [o for o in (yo, el) if pelea.primera_clave(o, c)]      # sin claves: se parte de la pose que se ve
         b = sc.pull_to_pose_pelea.add()
         b.quien, b.a_quien, b.desde, b.hasta = yo, el, c, c + 24
         nombres(sc)
@@ -241,6 +238,8 @@ class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
         sc.pull_to_pose_bloque = len(sc.pull_to_pose_pelea) - 1
         if not len(sc.pull_to_pose_pelea):
             pelea.recalcular(sc)                        # era el primero: no quedan animaciones guardadas
+        for o in self.nuevos:
+            pelea.sin_claves(o)
 
 
 class POSAR_OT_bloque_quitar(Calcula, bpy.types.Operator):

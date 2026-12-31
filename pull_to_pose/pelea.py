@@ -19,6 +19,7 @@ from .agarre import _s, _liso, _entre
 from .arrastre import quieto
 
 BASE, HECHA = "pull_to_pose_base", "pull_to_pose_hecha"     # nombres de las acciones guardadas, anotados en la accion viva
+CIERRE = 3                                                  # a cuantos cuadros de un tramo se vuelve a la animacion base
 LLEGA, SUELTA, TARDA = 10, 9, 5                             # cuadros para llegar, para soltar, y lo que tarda el otro en reaccionar
 ZONAS = {"CUELLO": ("neck_01", "head")}                     # zona: (hueso del que cuelga la mano, hueso donde termina)
 CADENA = ("clavicle", "upperarm", "lowerarm", "hand")
@@ -141,6 +142,25 @@ def _soltar_guardadas(arm):
     for k in (BASE, HECHA):
         if ac and k in ac:
             del ac[k]
+
+
+def primera_clave(arm, t):
+    """Si el personaje no tiene ninguna clave, guarda en el cuadro t la pose que se ve. True si hizo falta."""
+    if _viva(arm)[0] is not None:
+        return False
+    for h in agarre.piel_de(arm).nombres:
+        p = arm.pose.bones[h]
+        p.keyframe_insert({"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(p.rotation_mode, "rotation_euler"), frame=t, group=h)
+        p.keyframe_insert("location", frame=t, group=h)
+    return True
+
+
+def sin_claves(arm):
+    """Deshace primera_clave: el personaje queda en la misma pose y sin animacion."""
+    ac, _i = _viva(arm)
+    arm.animation_data_clear()
+    if ac and ac.users == 0:
+        bpy.data.actions.remove(ac)
 
 
 CLAVE = (("co", 2), ("handle_left", 2), ("handle_right", 2))
@@ -1172,6 +1192,9 @@ def _escribir(actor):
     bolsa, ts = _bolsa(ac, ident), sorted(set(actor.nuevo) | set(actor.dedos))
     if not ts:
         return []
+    # antes y despues de cada tramo va una clave de la animacion base: si no hay claves cerca, el cuerpo igual vuelve a su pose
+    puntas = [x for a, b in zip([-10 ** 6, *ts], [*ts, 10 ** 6]) if b - a > 2 * CIERRE for x in (a + CIERRE, b - CIERRE)][1:-1]
+    ts = sorted({*ts, *puntas})
     cv, X = _curvas(bolsa), [actor.canales(t) for t in ts]
     huesos = list(actor.e.nombres) + sorted({n for d in actor.dedos.values() for n in d})
     dentro = set(ts)
