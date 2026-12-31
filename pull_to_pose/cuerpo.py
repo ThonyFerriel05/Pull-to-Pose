@@ -495,6 +495,7 @@ class Solucion:
         for i, (_v, col, der) in enumerate(sueltas):
             f[i, col] = der
         r.append(np.array([x[0] for x in sueltas])); J.append(f)
+        duro = [q for q in duro if len(q[0])]
         self.duro = (np.concatenate([q[0] for q in duro]), np.concatenate([q[1] for q in duro])) if duro else None
         self.cerca, self.giros_duros = cerca, giros_duros
         curva = np.triu(curva)

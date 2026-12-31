@@ -31,6 +31,12 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
    - **Limpiar claves**: deja solo la pose del principio, la del final y la actual, para posar tranquilo.
    - **Dar peso**: el cuerpo se atrasa al arrancar, se pasa al frenar y se acomoda. Los pies apoyados y las manos agarradas no se mueven.
 10. **Dedos**: haz clic en una mano y acércate. Aparece un punto en cada punta: jálalo y el dedo se dobla, se estira o se abre.
+11. **Pista de pelea** (nuevo en 1.8.0): ponte en el cuadro en que tu personaje agarra y aprieta **Agarra cuello**. La mano va sola al cuello, los dedos se cierran y el otro reacciona. Debajo de las claves, en el editor **Dope Sheet**, aparece un bloque verde:
+   - Arrástralo para cambiar cuándo pasa, o jala una punta para que dure más o menos. Al soltar se recalculan los dos personajes, y tarda unos segundos.
+   - **Resistencia**: en 0 el otro cuelga sin fuerza; desde 30 se lleva una mano a tu brazo, y desde 60 las dos.
+   - **Lo jala**: si queda lejos, cuánto se acerca el otro en vez de estirarte tú.
+   - **Girar alrededor** y **Subir o bajar** corren la mano sobre el cuello.
+   - Lo que retocas a mano se conserva al recalcular. **Quitar bloque** deja la animación como estaba.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 

@@ -23,7 +23,8 @@ def esqueleto(arm):
             padres[n] = p.name if p else "pelvis"
         e = C.Esqueleto({n: tuple(b[n].head_local) for n in C.CUERPO}, {n: tuple(b[n].tail_local) for n in C.CUERPO},
                         {n: np.array(b[n].matrix_local.to_3x3()) for n in C.CUERPO}, padres)
-        LOCAL.clear()
+        if len(LOCAL) > 3:
+            LOCAL.clear()
         LOCAL[clave] = e
     return e
 

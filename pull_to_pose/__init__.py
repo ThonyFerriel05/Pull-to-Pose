@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso
+from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pista
 from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
@@ -959,6 +959,7 @@ def register():
     bpy.types.Scene.pull_to_pose_rival = bpy.props.PointerProperty(
         type=bpy.types.Object, name="Otro personaje", description="A quien empuja tu personaje",
         poll=lambda s, o: o.type == "ARMATURE" and o.name != E.arm)
+    pista.register()
     bpy.app.handlers.load_pre.append(al_abrir)
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -971,6 +972,7 @@ def register():
 
 def unregister():
     apagar()
+    pista.unregister()
     for km, k in TECLAS:
         km.keymap_items.remove(k)
     TECLAS.clear()

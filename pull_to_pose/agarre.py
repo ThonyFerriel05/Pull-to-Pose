@@ -27,7 +27,7 @@ def piel_de(arm):
 class Campo:
     """La piel del otro en un cuadro, vista desde el personaje que se posa."""
 
-    def __init__(self, arm, otro, base):
+    def __init__(self, arm, otro, base, suave=.018):
         R = piel_de(otro)
         M = np.array(arm.matrix_world.inverted() @ otro.matrix_world)
         G = R.pose(base, np.zeros((R.n + 1, 3)))
@@ -36,7 +36,7 @@ class Campo:
         self.V = V @ M[:3, :3].T + M[:3, 3]
         N = N @ np.linalg.inv(M[:3, :3])
         self.N = N / (np.linalg.norm(N, axis=1, keepdims=True) + 1e-12)
-        self.suave = 2 * (.018 * R.talla * abs(np.linalg.det(M[:3, :3])) ** (1 / 3)) ** 2
+        self.suave = 2 * (suave * R.talla * abs(np.linalg.det(M[:3, :3])) ** (1 / 3)) ** 2
 
     def cerca(self, c, radio):
         """Solo la piel que queda a menos de radio de c, para ir mas rapido."""
