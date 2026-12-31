@@ -1,4 +1,5 @@
 """La pista de pelea: los bloques, sus botones y el dibujo debajo de la linea de tiempo."""
+import time
 import bpy
 import blf
 import gpu
@@ -15,6 +16,8 @@ TECLAS = []
 class V:
     sobre = None            # (indice, "medio" | "ini" | "fin") bajo el mouse
     moviendo = None         # indice del bloque que se esta moviendo
+    avance = None           # mientras calcula: de 0 a 1
+    obrero = None
 
 
 def _pendiente(self, context):
@@ -64,27 +67,103 @@ def elegido(escena):
     return escena.pull_to_pose_pelea[i] if 0 <= i < len(escena.pull_to_pose_pelea) else None
 
 
-def calcular(op, context):
-    """Rehace la pelea y avisa como quedo."""
-    sc, wm, hecho = context.scene, context.window_manager, [0]
-    if context.screen and context.screen.is_animation_playing:
-        bpy.ops.screen.animation_cancel(restore_frame=False)
-    total = sum(5 * (max(1, b.hasta - b.desde) + 14) for b in sc.pull_to_pose_pelea) or 1
-    wm.progress_begin(0, total)
+def mostrar_avance(context, x):
+    """Dibuja el avance en la pista, en el panel y en la barra de abajo."""
+    V.avance = x
+    context.workspace.status_text_set(None if x is None else "Calculando la pelea: %d%%     Esc: cancelar" % (100 * x))
+    for w in context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == "DOPESHEET_EDITOR":
+                a.tag_redraw()
+            elif a.type == "VIEW_3D":
+                for g in a.regions:
+                    if g.type == "UI":
+                        g.tag_redraw()
 
-    def avisar():
-        hecho[0] += 1
-        wm.progress_update(min(hecho[0], total))
-    try:
-        r = pelea.recalcular(sc, avisar)
-    finally:
-        wm.progress_end()
-    sc.frame_set(sc.frame_current)
-    refrescar()
-    if r:
-        op.report({"WARNING"}, "En ese cuadro est\u00e1 lejos: acerca los cuerpos o mueve el bloque" if r[0][1] == "lejos" else r[0][1])
-    else:
-        op.report({"INFO"}, "Listo: la pelea est\u00e1 al d\u00eda")
+
+class Calcula:
+    """Lo que comparten los botones que recalculan. El calculo va de a ratitos y la ventana sigue viva; Esc lo cancela y no cambia nada."""
+    TRABAJA, PAUSA = .06, .005                          # segundos de calculo por cada vez que se dibuja la ventana
+    MIRAR = {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN", "TRACKPADZOOM", "WINDOW_DEACTIVATE"}
+
+    @classmethod
+    def libre(cls):
+        return V.obrero is None
+
+    def deshacer_cambio(self, context):
+        """Si se cancela: deja los bloques como estaban."""
+
+    def al_terminar(self, context):
+        pass
+
+    def avisar(self, context, r):
+        context.scene.frame_set(context.scene.frame_current)
+        refrescar()
+        if r:
+            self.report({"WARNING"}, "En ese cuadro est\u00e1 lejos: acerca los cuerpos o mueve el bloque" if r[0][1] == "lejos" else r[0][1])
+        else:
+            self.report({"INFO"}, "Listo: la pelea est\u00e1 al d\u00eda")
+        self.al_terminar(context)
+
+    def de_una_vez(self, context):
+        """Sin ventana (guiones): calcula y espera."""
+        self.avisar(context, pelea.recalcular(context.scene))
+        return {"FINISHED"}
+
+    def empezar(self, context, ya_modal=False):
+        """ya_modal: el boton ya estaba recibiendo el mouse. Registrarlo dos veces deja a Blender colgado."""
+        if context.screen and context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+        self.obra = pelea.Obra(context.scene)
+        if self.obra.error:
+            self.report({"WARNING"}, self.obra.error)
+            self.deshacer_cambio(context)
+            return {"CANCELLED"}
+        V.obrero = pelea.Obrero(self.obra.calcular)
+        self.reloj = context.window_manager.event_timer_add(self.PAUSA, window=context.window)
+        self.parte_hecha, self.dibujado = 0.0, 0.0
+        if not ya_modal:
+            context.window_manager.modal_handler_add(self)
+        mostrar_avance(context, 0.0)
+        return {"RUNNING_MODAL"}
+
+    def calculando(self, context, event):
+        """Un paso del calculo. Va dentro de modal."""
+        if event.type == "ESC" and event.value == "PRESS":
+            V.obrero.parar()
+            self.soltar(context)
+            self.deshacer_cambio(context)
+            refrescar()
+            self.report({"INFO"}, "Cancelado: la animaci\u00f3n qued\u00f3 como estaba")
+            return {"CANCELLED"}
+        if event.type != "TIMER":
+            return {"PASS_THROUGH"} if event.type in self.MIRAR else {"RUNNING_MODAL"}
+        if not V.obrero.seguir(self.TRABAJA):
+            if self.obra.va != getattr(self, "iba", 0):
+                self.iba, self.desde_cuenta = self.obra.va, V.obrero.cuenta
+            self.parte_hecha = max(self.parte_hecha, self.obra.avance(V.obrero.cuenta - getattr(self, "desde_cuenta", 0)))
+            if time.perf_counter() - self.dibujado > .3:        # dibujar tambien cuesta: con tres veces por segundo alcanza
+                self.dibujado = time.perf_counter()
+                mostrar_avance(context, self.parte_hecha)
+            return {"RUNNING_MODAL"}
+        error = V.obrero.error
+        self.soltar(context)
+        if error:
+            print(error)
+            self.deshacer_cambio(context)
+            refrescar()
+            self.report({"ERROR"}, "No se pudo calcular la pelea; la animaci\u00f3n qued\u00f3 como estaba. El detalle est\u00e1 en la consola")
+            return {"CANCELLED"}
+        self.avisar(context, self.obra.terminar())
+        return {"FINISHED"}
+
+    def modal(self, context, event):
+        return self.calculando(context, event)
+
+    def soltar(self, context):
+        context.window_manager.event_timer_remove(self.reloj)
+        V.obrero = None
+        mostrar_avance(context, None)
 
 
 def a_la_vista(context, b):
@@ -100,47 +179,71 @@ def a_la_vista(context, b):
                     bpy.ops.action.view_frame()
 
 
+GUARDA = ("name", "tipo", "quien", "a_quien", "zona", "mano", "desde", "hasta", "voluntad", "jala", "giro", "altura", "datos", "lejos", "pendiente")
+
+
 def nombres(sc):
     for b in sc.pull_to_pose_pelea:
         b.name = "%s %s" % (dict(AGARRA="Agarra")[b.tipo], dict(CUELLO="cuello")[b.zona])
 
 
-class POSAR_OT_bloque_nuevo(bpy.types.Operator):
+class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
     """Agrega un agarre que empieza en este cuadro: la mano va sola al cuello del otro, y el otro reacciona"""
     bl_idname = "posar.bloque_nuevo"
     bl_label = "Agarra cuello"
     bl_options = {"UNDO", "INTERNAL"}
 
+    @classmethod
+    def poll(cls, context):
+        return cls.libre()
+
     def execute(self, context):
+        return self.de_una_vez(context) if self.agregar(context) else {"CANCELLED"}
+
+    def invoke(self, context, event):
+        return self.empezar(context) if self.agregar(context) else {"CANCELLED"}
+
+    def agregar(self, context):
         from . import buscar_esqueleto, personaje, otros
         sc = context.scene
         yo = personaje() or buscar_esqueleto(context)
         if yo is None or puente.huesos_que_faltan(yo):
             self.report({"WARNING"}, "Primero selecciona al personaje que agarra")
-            return {"CANCELLED"}
+            return False
         el = sc.pull_to_pose_rival
         if el in (None, yo):
             o = [x for x in otros(yo) if not puente.huesos_que_faltan(x)]
             el = o[0] if len(o) == 1 else None
         if el is None or puente.huesos_que_faltan(el):
             self.report({"WARNING"}, "Elige a quien agarra en \"Otro personaje\"")
-            return {"CANCELLED"}
+            return False
         for o in (yo, el):
             if pelea._viva(o)[0] is None:
                 self.report({"WARNING"}, "%s todav\u00eda no tiene animaci\u00f3n. Guarda una pose primero" % o.name)
-                return {"CANCELLED"}
+                return False
         c = sc.frame_current
+        ya = next((i for i, b in enumerate(sc.pull_to_pose_pelea) if b.quien == yo and b.a_quien == el and b.desde <= c <= b.hasta), None)
+        if ya is not None:
+            sc.pull_to_pose_bloque = ya
+            self.report({"WARNING"}, "En este cuadro ya hay un agarre. Mu\u00e9velo, o ve a otro cuadro para agregar uno nuevo")
+            return False
         bpy.ops.ed.undo_push(message="Antes del bloque")
         b = sc.pull_to_pose_pelea.add()
         b.quien, b.a_quien, b.desde, b.hasta = yo, el, c, c + 24
         nombres(sc)
         sc.pull_to_pose_bloque = len(sc.pull_to_pose_pelea) - 1
-        calcular(self, context)
         a_la_vista(context, elegido(sc))
-        return {"FINISHED"}
+        return True
+
+    def deshacer_cambio(self, context):
+        sc = context.scene
+        sc.pull_to_pose_pelea.remove(len(sc.pull_to_pose_pelea) - 1)
+        sc.pull_to_pose_bloque = len(sc.pull_to_pose_pelea) - 1
+        if not len(sc.pull_to_pose_pelea):
+            pelea.recalcular(sc)                        # era el primero: no quedan animaciones guardadas
 
 
-class POSAR_OT_bloque_quitar(bpy.types.Operator):
+class POSAR_OT_bloque_quitar(Calcula, bpy.types.Operator):
     """Quita el bloque. La animaci\u00f3n de los dos vuelve a como estaba sin \u00e9l"""
     bl_idname = "posar.bloque_quitar"
     bl_label = "Quitar bloque"
@@ -148,18 +251,35 @@ class POSAR_OT_bloque_quitar(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return elegido(context.scene) is not None
+        return cls.libre() and elegido(context.scene) is not None
 
     def execute(self, context):
+        self.sacar(context)
+        return self.de_una_vez(context)
+
+    def invoke(self, context, event):
+        self.sacar(context)
+        return self.empezar(context)
+
+    def sacar(self, context):
         sc = context.scene
         bpy.ops.ed.undo_push(message="Antes de quitar el bloque")
-        sc.pull_to_pose_pelea.remove(sc.pull_to_pose_bloque)
-        sc.pull_to_pose_bloque = min(sc.pull_to_pose_bloque, len(sc.pull_to_pose_pelea) - 1)
-        calcular(self, context)
-        return {"FINISHED"}
+        i = sc.pull_to_pose_bloque
+        self.era, self.lugar = {k: getattr(elegido(sc), k) for k in GUARDA}, i
+        pelea.asentar(sc)                               # los retoques de este bloque se guardan antes de sacarlo
+        sc.pull_to_pose_pelea.remove(i)
+        sc.pull_to_pose_bloque = min(i, len(sc.pull_to_pose_pelea) - 1)
+
+    def deshacer_cambio(self, context):
+        sc = context.scene
+        b = sc.pull_to_pose_pelea.add()
+        for k, v in self.era.items():
+            setattr(b, k, v)
+        sc.pull_to_pose_pelea.move(len(sc.pull_to_pose_pelea) - 1, self.lugar)
+        sc.pull_to_pose_bloque = self.lugar
 
 
-class POSAR_OT_bloque_calcular(bpy.types.Operator):
+class POSAR_OT_bloque_calcular(Calcula, bpy.types.Operator):
     """Vuelve a calcular a los dos personajes. Lo que retocaste a mano se conserva"""
     bl_idname = "posar.bloque_calcular"
     bl_label = "Actualizar la pelea"
@@ -167,15 +287,18 @@ class POSAR_OT_bloque_calcular(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(context.scene.pull_to_pose_pelea) > 0
+        return cls.libre() and len(context.scene.pull_to_pose_pelea) > 0
 
     def execute(self, context):
         bpy.ops.ed.undo_push(message="Antes de actualizar la pelea")
-        calcular(self, context)
-        return {"FINISHED"}
+        return self.de_una_vez(context)
+
+    def invoke(self, context, event):
+        bpy.ops.ed.undo_push(message="Antes de actualizar la pelea")
+        return self.empezar(context)
 
 
-class POSAR_OT_bloque_automatico(bpy.types.Operator):
+class POSAR_OT_bloque_automatico(Calcula, bpy.types.Operator):
     """Olvida los retoques de esta mano y vuelve a buscar el agarre"""
     bl_idname = "posar.bloque_automatico"
     bl_label = "Volver al agarre autom\u00e1tico"
@@ -183,14 +306,24 @@ class POSAR_OT_bloque_automatico(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return elegido(context.scene) is not None
+        return cls.libre() and elegido(context.scene) is not None
 
     def execute(self, context):
+        self.olvidar(context)
+        return self.de_una_vez(context)
+
+    def invoke(self, context, event):
+        self.olvidar(context)
+        return self.empezar(context)
+
+    def olvidar(self, context):
         bpy.ops.ed.undo_push(message="Antes del agarre autom\u00e1tico")
         pelea.asentar(context.scene)                    # primero se guardan los demas retoques
+        self.i, self.datos = context.scene.pull_to_pose_bloque, elegido(context.scene).datos
         elegido(context.scene).datos = ""
-        calcular(self, context)
-        return {"FINISHED"}
+
+    def deshacer_cambio(self, context):
+        context.scene.pull_to_pose_pelea[self.i].datos = self.datos
 
 
 # ---------------------------------------------------------------- debajo de la linea de tiempo
@@ -267,8 +400,10 @@ def dibujar():
         a = min(BORDE * s, (x1 - x0) / 3) * .45
         for x, q in ((x0, "ini"), (x1 - a, "fin")):
             _caja(sh, x, y0, x + a, y1, (1, 1, 1, .85 if V.sobre == (i, q) else .4))
+        if V.avance is not None and b.pendiente:
+            _caja(sh, x0, y0, x0 + (x1 - x0) * V.avance, y1, (*c, 1))
         blf.size(0, 12 * s)
-        t = b.name + ("  (sin actualizar)" if b.pendiente else "  (est\u00e1 lejos)" if b.lejos else "")
+        t = b.name + ("  %d%%  (Esc cancela)" % (100 * V.avance) if V.avance is not None and b.pendiente else "  (sin actualizar)" if b.pendiente else "  (est\u00e1 lejos)" if b.lejos else "")
         blf.enable(0, blf.CLIPPING)
         blf.clipping(0, x0 + a + 3 * s, y0, x1 - a - 2 * s, y1)
         blf.color(0, 1, 1, 1, 1)
@@ -308,7 +443,7 @@ class POSAR_OT_pista_mirar(bpy.types.Operator):
         return {"PASS_THROUGH"}
 
 
-class POSAR_OT_pista_mover(bpy.types.Operator):
+class POSAR_OT_pista_mover(Calcula, bpy.types.Operator):
     """Mueve el bloque, o lo estira si lo agarras de una punta. Al soltar se recalculan los dos personajes"""
     bl_idname = "posar.pista_mover"
     bl_label = "Mover bloque"
@@ -316,7 +451,7 @@ class POSAR_OT_pista_mover(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _en_pista(context)
+        return cls.libre() and _en_pista(context)
 
     def invoke(self, context, event):
         b = _bajo(context, context.region, event.mouse_region_x, event.mouse_region_y)
@@ -333,7 +468,13 @@ class POSAR_OT_pista_mover(bpy.types.Operator):
         refrescar()
         return {"RUNNING_MODAL"}
 
+    def deshacer_cambio(self, context):
+        q = context.scene.pull_to_pose_pelea[self.i]
+        q.desde, q.hasta, q.pendiente = self.a, self.b, self.pend
+
     def modal(self, context, event):
+        if V.moviendo is None:
+            return self.calculando(context, event)
         q = context.scene.pull_to_pose_pelea[self.i]
         if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             q.desde, q.hasta, q.pendiente = self.a, self.b, self.pend
@@ -358,8 +499,8 @@ class POSAR_OT_pista_mover(bpy.types.Operator):
             bpy.ops.ed.undo_push(message="Antes de mover el bloque")
             q = context.scene.pull_to_pose_pelea[self.i]
             q.desde, q.hasta = a, b
-            calcular(self, context)
-            return self.cerrar(context, {"FINISHED"})
+            self.cerrar(context, None)
+            return self.empezar(context, True)
         return {"RUNNING_MODAL"}
 
     def cerrar(self, context, r):
@@ -385,6 +526,9 @@ class POSAR_PT_pelea(bpy.types.Panel):
 
     def draw(self, context):
         sc, c = context.scene, self.layout.column()
+        if V.avance is not None:
+            c.progress(factor=V.avance, text="Calculando  %d%%" % (100 * V.avance))
+            c.label(text="Esc para cancelar")
         f = c.row()
         f.scale_y = 1.4
         f.operator("posar.bloque_nuevo", icon="ADD")
@@ -437,6 +581,9 @@ def register():
 
 
 def unregister():
+    if V.obrero:
+        V.obrero.parar()
+        V.obrero = V.avance = None
     for d in DIBUJOS:
         bpy.types.SpaceDopeSheetEditor.draw_handler_remove(d, "WINDOW")
     DIBUJOS.clear()

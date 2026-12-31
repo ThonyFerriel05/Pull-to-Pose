@@ -4,8 +4,12 @@ La animacion que ya habia queda guardada aparte ("base") y los bloques se calcul
 puede mover, alargar o borrar sin que se acumulen cambios. Lo que se retoca a mano despues se reconoce al volver a calcular:
 los cambios del cuerpo pasan a la base, y los de la mano que agarra pasan a ser la forma del agarre.
 """
+import hashlib
 import json
 import math
+import threading
+import time
+import traceback
 import numpy as np
 import bpy
 from bpy_extras.anim_utils import action_get_channelbag_for_slot
@@ -18,6 +22,77 @@ BASE, HECHA = "pull_to_pose_base", "pull_to_pose_hecha"     # nombres de las acc
 LLEGA, SUELTA, TARDA = 10, 9, 5                             # cuadros para llegar, para soltar, y lo que tarda el otro en reaccionar
 ZONAS = {"CUELLO": ("neck_01", "head")}                     # zona: (hueso del que cuelga la mano, hueso donde termina)
 CADENA = ("clavicle", "upperarm", "lowerarm", "hand")
+
+
+# ---------------------------------------------------------------- calcular sin congelar la ventana
+class Cancelado(Exception):
+    pass
+
+
+class Obrero:
+    """Hace un calculo largo de a ratitos. Corre en otro hilo, pero nunca a la vez que Blender: mientras uno trabaja, el otro espera.
+    Asi el calculo puede leer la escena sin peligro y la ventana se sigue dibujando."""
+
+    def __init__(self, tarea):
+        self.vez, self.toca = threading.Event(), threading.Event()
+        self.tope, self.cuenta, self.cancelar = 0.0, 0, False
+        self.listo, self.error, self.valor = False, "", None
+        self.hilo = threading.Thread(target=self._correr, args=(tarea,), daemon=True)
+
+    def _correr(self, tarea):
+        self.vez.wait()
+        try:
+            if not self.cancelar:
+                self.valor = tarea()
+        except Cancelado:
+            pass
+        except Exception:
+            self.error = traceback.format_exc()
+        self.listo = True
+        self.toca.set()
+
+    def respirar(self):
+        """Lo llama el calculo a cada rato: si ya uso su tiempo, le devuelve el turno a la ventana."""
+        if threading.current_thread() is not self.hilo:
+            return
+        self.cuenta += 1
+        if not self.cancelar and time.perf_counter() > self.tope:
+            self.vez.clear()
+            self.toca.set()
+            self.vez.wait()
+        if self.cancelar:
+            raise Cancelado
+
+    def seguir(self, segundos):
+        """Lo llama la ventana: deja trabajar un rato al calculo. True cuando termino."""
+        global RESPIRO
+        if self.listo:
+            return True
+        if not self.hilo.is_alive():
+            self.hilo.start()
+        RESPIRO = self.respirar
+        try:
+            self.tope = time.perf_counter() + segundos
+            self.toca.clear()
+            self.vez.set()
+            self.toca.wait()
+        finally:
+            RESPIRO = None
+        return self.listo
+
+    def parar(self):
+        self.cancelar = True
+        if self.hilo.is_alive():
+            self.seguir(0)
+        self.listo = True
+
+
+RESPIRO = None
+
+
+def respirar():
+    if RESPIRO:
+        RESPIRO()
 
 
 # ---------------------------------------------------------------- acciones guardadas
@@ -179,6 +254,7 @@ class Actor:
 
     def campo(self, t, otro):
         """La piel de otro en el cuadro t, vista desde este personaje."""
+        respirar()
         k = (t, self.arm.name)
         d = otro._campos.setdefault(t, {})
         if k not in d:
@@ -263,6 +339,8 @@ def _asomar(m, campo, R, p, G, permiso=.003):
     """Abre un poco cada dedo que haya quedado metido, hasta que la piel lo deje."""
     G, abierta, raiz = dict(G), m.abierta(), m._raices(R, p, G)
     for d in m.dedos:
+        respirar()
+
         def hondo(w):
             g = _entre({n: G[n] for n in d}, abierta, w)
             Rp, pp = raiz[d[0]]
@@ -324,6 +402,7 @@ def buscar(m, campo, a, b, hombro, alturas=(.4, .6), suyo=None, arriba=None, pru
     ligera.aligerar()
 
     def lugar(ang, alza, sg, h, mm):
+        respirar()
         fuera = _gira(u, ang) @ s                       # de que lado del cuello queda la palma
         n = -fuera
         y = _unit(np.cross(u, n)) * sg
@@ -350,6 +429,7 @@ def buscar(m, campo, a, b, hombro, alturas=(.4, .6), suyo=None, arriba=None, pru
     ops.sort(key=lambda x: x[0])
     mejores = []
     for costo, ang, alza, sg, h, R, p in ops[:26]:
+        respirar()
         G = ligera.agarrar(campo, R, p)
         mejores.append((costo + _nota(ligera, campo, R, p, G), ang, alza, sg, h, R, p))
     mejores.sort(key=lambda x: x[0])
@@ -400,6 +480,7 @@ def _brazo(actor, t, lado, R, p, previa=None):
         sol.R, sol.H = e.fk(sol.t, sol.B)
     o = C.Objetivo().punto(j, (0, 0, 0), p, C.PESO_FIJO).giro(j, R, 30.0)
     for _ in range(4):
+        respirar()
         if sol.resolver(o, 12, tol=5e-4):
             break
     return sol
@@ -443,6 +524,7 @@ def _cuerpo(e, t0, B0, metas, pies, previa=None, guia=None, rapido=False):
         for j, (R, p) in metas.items():
             o.punto(j, (0, 0, 0), p, C.PESO_FIJO).giro(j, R, 45.0)
         for _ in range(1 if rapido else 5):
+            respirar()
             if sol.resolver(o, 9 if rapido else 12, tol=5e-3 if rapido else 5e-4):
                 break
         return sol
@@ -672,7 +754,7 @@ def _tomadas(yo, el, ts, menos):
     return r
 
 
-def llevar(yo, el, lado, parche, X, c0, c1, n_in, otras, avisar=None, rapido=False):
+def llevar(yo, el, lado, parche, X, c0, c1, n_in, otras, rapido=False):
     """El cuerpo del que agarra: llega al cuello en c0, va con el hasta c1. Devuelve {t: (solucion, lo que falto)}."""
     e, j = yo.e, yo.e.id["hand_" + lado]
     ts = list(range(c0 - n_in, c1 + 1))
@@ -705,8 +787,6 @@ def llevar(yo, el, lado, parche, X, c0, c1, n_in, otras, avisar=None, rapido=Fal
             previa = (C.log_rot(np.swapaxes(sol.B0, 1, 2) @ sol.B), sol.t - sol.t0, sol.ang)
             sale[t] = (previa, sol)
             t += paso
-            if avisar:
-                avisar()
     if rapido:                                          # solo para saber cuanto se estira
         return {t: (sale[t][1], metas[t][j][1] - sale[t][1].H[j]) for t in sale}
     g, d = np.array([sale[t][0][0] for t in ts]), np.array([sale[t][0][1] for t in ts])
@@ -714,8 +794,6 @@ def llevar(yo, el, lado, parche, X, c0, c1, n_in, otras, avisar=None, rapido=Fal
     for i, t in enumerate(ts):
         sol = _cuerpo(e, *yo.pose(t), metas[t], pies[t], sale[t][0], (gs[i], ds[i]))
         final[t] = (sol, metas[t][j][1] - sol.H[j])
-        if avisar:
-            avisar()
     return final
 
 
@@ -835,7 +913,7 @@ def _suyos(R, a, b):
     return r
 
 
-def agarra(q, yo, el, fps, avisar=None):
+def agarra(q, yo, el, fps):
     """Calcula un bloque. q: diccionario del bloque. Devuelve los datos del agarre y avisos."""
     c0, c1, aviso = q["desde"], max(q["hasta"], q["desde"] + 1), []
     hueso, fin = ZONAS[q["zona"]]
@@ -866,7 +944,7 @@ def agarra(q, yo, el, fps, avisar=None):
     ley = list(range(c0, c1 + SUELTA + 1 + (SUELTA if q["voluntad"] < .4 else 0)))
     reaccionar(el, yo, q["zona"], c0, c1, ley, q["voluntad"], _unit(empuje), fps)
     # 3. el que agarra llega y se mantiene. Lo que el cuerpo tendria que estirarse de mas, lo pone el otro: lo jalan
-    va = llevar(yo, el, lado, parche, X0, c0, c1, n_in, otras, avisar, True)
+    va = llevar(yo, el, lado, parche, X0, c0, c1, n_in, otras, True)
     tt = list(range(c0, c1 + 1))
     falta = np.array([va[t][1] for t in tt])
     ida = np.array([va[t][0].t - va[t][0].t0 for t in tt])
@@ -887,7 +965,7 @@ def agarra(q, yo, el, fps, avisar=None):
             for t in ley[:9]:
                 cor[t] = cor[t] + X[:3, :3] @ -falta[0] * (1 - _s((t - c0 + 1) / 8))
         correr(el, sorted(cor), cor)
-    va = llevar(yo, el, lado, parche, X0, c0, c1, n_in, otras, avisar)
+    va = llevar(yo, el, lado, parche, X0, c0, c1, n_in, otras)
     for t, (sol, _f) in va.items():
         yo.poner(t, sol.t, sol.B)
     _volver(yo, c1, SUELTA, va[c1][0])
@@ -907,8 +985,6 @@ def agarra(q, yo, el, fps, avisar=None):
         usadas.append(r)
     _acompanar(el, yo, suyas, usadas)
     _despejar(el, yo, [l for l in C.LADOS if l not in usadas], list(range(c0 - n_in, ley[-1] + 1)))
-    if avisar:
-        avisar()
     datos = {"lado": lado, "rel": np.round(rel, 6).tolist(), "dedos": {n: np.round(g, 6).tolist() for n, g in G.items()}, "a_mano": bool(d_mano)}
     return datos, aviso, (c0 - n_in, ley[-1]), len(usadas)
 
@@ -1158,38 +1234,116 @@ def asentar(escena):
             _copiar(_bolsa(ac, ident), _bolsa(_guardadas(o)[1], ident))
 
 
-def recalcular(escena, avisar=None):
-    """Vuelve a hacer toda la pelea desde la animacion guardada. Devuelve los avisos de cada bloque: [(nombre, aviso)]."""
-    bs = bloques(escena)
-    usan = {o for b in bs for o in (b.quien, b.a_quien)}
-    antes = {o for o in bpy.data.objects if o.type == "ARMATURE" and _guardadas(o)[0]}
-    for o in usan | antes:
-        if _guardadas(o)[0]:
-            _absorber(o, [b for b in bs if b.quien == o])
-    for o in usan:
-        if _viva(o)[0] is None:
-            return [("", "sin animacion: " + o.name)]
-        _guardar(o)
-    for o in usan | antes:
-        ac, ident = _viva(o)
-        _copiar(_bolsa(_guardadas(o)[0], ident), _bolsa(ac, ident))
-    for o in antes - usan:                              # ya no quedan bloques: la animacion vuelve a ser una sola
-        ac, _i = _viva(o)
-        ac.pop(HECHA + "_cuadros", None)
-        _soltar_guardadas(o)
-    actores = {o: Actor(o, _bolsa(_guardadas(o)[0], _viva(o)[1])) for o in usan}
-    fps, avisos = escena.render.fps / escena.render.fps_base, []
-    for b in bs:
-        q = {"desde": b.desde, "hasta": b.hasta, "zona": b.zona, "mano": {"IZQ": "l", "DER": "r"}.get(b.mano, ""), "voluntad": b.voluntad / 100,
-             "giro": b.giro, "altura": b.altura / 100, "jala": b.jala / 100, "datos": json.loads(b.datos) if b.datos else {}}
-        datos, av, tramo, n = agarra(q, actores[b.quien], actores[b.a_quien], fps, avisar)
-        b.datos = json.dumps(datos, separators=(",", ":"))
-        b.pendiente = False
-        b.lejos = "lejos" in av
-        avisos += [(b.name, x) for x in av]
-    for o, a in actores.items():
-        ts = _escribir(a)
-        ac, ident = _viva(o)
-        ac[HECHA + "_cuadros"] = json.dumps(ts)
-        _copiar(_bolsa(ac, ident), _bolsa(_guardadas(o)[1], ident))
-    return avisos
+PASOS = (750, 32)
+GUARDADO, CABEN = {}, 40                                     # bloques ya calculados: {huella: resultado}
+
+
+def _huella(q, yo, el, fps):
+    """Resume todo lo que entra en el calculo de un bloque. Si no cambio nada de esto, el resultado es el mismo."""
+    d = q["datos"] if q["datos"].get("a_mano") else {}
+    h = hashlib.blake2b(json.dumps([{k: v for k, v in q.items() if k != "datos"}, d, fps, yo.arm.name, el.arm.name], sort_keys=True).encode())
+    for a in (yo, el):
+        h.update(a.M.tobytes())
+        for t in range(q["desde"] - LLEGA - 14, max(q["hasta"], q["desde"] + 1) + 2 * SUELTA + 15):
+            respirar()
+            for x in (*a.leer(t)[3], *a.nuevo.get(t, ())):
+                h.update(np.ascontiguousarray(x).tobytes())
+            for n, g in sorted(a.dedos.get(t, {}).items()):
+                h.update(n.encode() + np.ascontiguousarray(g).tobytes())
+    return h.hexdigest()
+
+
+def _agarra_o_repite(q, yo, el, fps, saber=None):
+    """Calcula el bloque, o usa lo que ya estaba calculado si nada de lo suyo cambio. saber(si o no): si hay que calcularlo."""
+    k = _huella(q, yo, el, fps)
+    if saber:
+        saber(k not in GUARDADO)
+    if k not in GUARDADO:
+        antes = [(dict(a.nuevo), {t: dict(d) for t, d in a.dedos.items()}) for a in (yo, el)]
+        r = agarra(q, yo, el, fps)
+        cambios = []
+        for a, (nuevo, dedos) in zip((yo, el), antes):
+            cambios.append(({t: x for t, x in a.nuevo.items() if nuevo.get(t) is not x}, {t: dict(d) for t, d in a.dedos.items() if t not in dedos or any(dedos[t].get(n) is not g for n, g in d.items())}))
+        while len(GUARDADO) >= CABEN:
+            GUARDADO.pop(next(iter(GUARDADO)))
+        GUARDADO[k] = (r, cambios)
+    r, cambios = GUARDADO[k] = GUARDADO.pop(k)          # el ultimo usado queda al final
+    for a, (nuevo, dedos) in zip((yo, el), cambios):
+        a.nuevo.update(nuevo)
+        for t, d in dedos.items():
+            a.dedos[t] = dict(d)
+        a._campos.clear()
+    return r
+
+
+def pasos_de(q):
+    """Mas o menos cuantas veces respira el calculo de un bloque. Solo para mostrar el avance."""
+    return PASOS[0] + PASOS[1] * max(4, q["hasta"] - q["desde"])
+
+
+class Obra:
+    """Un calculo de toda la pelea en tres pasos: preparar, calcular (lo largo, no cambia nada en la escena) y terminar."""
+
+    def __init__(self, escena):
+        self.escena, self.error, self.salida, self.va = escena, "", [], 0
+        asentar(escena)
+        self.bs = bloques(escena)
+        self.usan = {o for b in self.bs for o in (b.quien, b.a_quien)}
+        self.antes = {o for o in bpy.data.objects if o.type == "ARMATURE" and _guardadas(o)[0]}
+        for o in self.usan:
+            if _viva(o)[0] is None:
+                self.error = "sin animacion: " + o.name
+                return
+        for o in self.usan:
+            _guardar(o)
+        self.actores = {o: Actor(o, _bolsa(_guardadas(o)[0], _viva(o)[1])) for o in self.usan}
+        self.qs = [{"desde": b.desde, "hasta": b.hasta, "zona": b.zona, "mano": {"IZQ": "l", "DER": "r"}.get(b.mano, ""), "voluntad": b.voluntad / 100,
+                    "giro": b.giro, "altura": b.altura / 100, "jala": b.jala / 100, "datos": json.loads(b.datos) if b.datos else {}} for b in self.bs]
+        self.parejas = [(self.actores[b.quien], self.actores[b.a_quien]) for b in self.bs]
+        self.fps = escena.render.fps / escena.render.fps_base
+
+        self.pesos = [pasos_de(q) if b.pendiente or not GUARDADO else 0 for b, q in zip(self.bs, self.qs)]
+
+    def calcular(self):
+        for self.va, (q, (yo, el)) in enumerate(zip(self.qs, self.parejas)):
+            def saber(falta, i=self.va, q=q):
+                self.pesos[i] = pasos_de(q) if falta else 0
+            self.salida.append(_agarra_o_repite(q, yo, el, self.fps, saber))
+
+    def avance(self, pasos):
+        """De 0 a 1. pasos: cuantas veces respiro desde que empezo el bloque de ahora."""
+        if not self.qs:
+            return 0.0
+        p = self.pesos[self.va]
+        return (sum(self.pesos[:self.va]) + min(pasos, .98 * p)) / max(sum(self.pesos), 1)
+
+    def terminar(self):
+        """Escribe el resultado. Devuelve los avisos de cada bloque: [(nombre, aviso)]."""
+        avisos = []
+        for o in self.usan | self.antes:
+            ac, ident = _viva(o)
+            _copiar(_bolsa(_guardadas(o)[0], ident), _bolsa(ac, ident))
+        for o in self.antes - self.usan:                # ya no quedan bloques: la animacion vuelve a ser una sola
+            ac, _i = _viva(o)
+            ac.pop(HECHA + "_cuadros", None)
+            _soltar_guardadas(o)
+        for b, (datos, av, _tramo, _n) in zip(self.bs, self.salida):
+            b.datos = json.dumps(datos, separators=(",", ":"))
+            b.pendiente = False
+            b.lejos = "lejos" in av
+            avisos += [(b.name, x) for x in av]
+        for o, a in self.actores.items():
+            ts = _escribir(a)
+            ac, ident = _viva(o)
+            ac[HECHA + "_cuadros"] = json.dumps(ts)
+            _copiar(_bolsa(ac, ident), _bolsa(_guardadas(o)[1], ident))
+        return avisos
+
+
+def recalcular(escena):
+    """Vuelve a hacer toda la pelea de una vez, desde la animacion guardada. Devuelve los avisos de cada bloque."""
+    o = Obra(escena)
+    if o.error:
+        return [("", o.error)]
+    o.calcular()
+    return o.terminar()
