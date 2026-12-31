@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso, uefn, huesos
+from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso, uefn, huesos, salto
 from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
@@ -1130,6 +1130,8 @@ class POSAR_PT_panel(bpy.types.Panel):
         f.operator("posar.modo", text="Terminar" if E.activo else "Posar", icon="CHECKMARK" if E.activo else "ARMATURE_DATA", depress=E.activo)
         if yo and not puente.huesos_que_faltan(yo):
             c.prop(p, "huesos", icon="BONE_DATA", toggle=True)
+        if not calcula:
+            salto.panel(c, context, yo)
         if E.activo and E.elegido in ("mano_l", "mano_r"):
             lado = E.elegido[-1]
             k = c.column(align=True)
@@ -1215,7 +1217,7 @@ def al_abrir(*_):
     apagar()
 
 
-CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedo, POSAR_OT_piso, POSAR_OT_peso, POSAR_OT_dedos, POSAR_OT_seguros, POSAR_OT_quitar_empuje, POSAR_OT_arreglar_manos, POSAR_OT_sostener, POSAR_OT_limpiar, POSAR_OT_tramo_aqui, POSAR_PT_panel)
+CLASES = (PosarAjustes, POSAR_OT_modo, POSAR_OT_mirar, POSAR_OT_jalar, POSAR_OT_dedo, POSAR_OT_piso, POSAR_OT_peso, POSAR_OT_dedos, POSAR_OT_seguros, POSAR_OT_quitar_empuje, POSAR_OT_arreglar_manos, POSAR_OT_sostener, POSAR_OT_limpiar, POSAR_OT_tramo_aqui, salto.POSAR_OT_suavizar, POSAR_PT_panel)
 TECLAS = []
 
 

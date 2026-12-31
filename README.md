@@ -67,6 +67,10 @@ Esta sección está cerrada, para que no estorbe.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 
+### Quitar un salto
+
+Si en un cuadro una parte queda en otro lado, el panel dice **Salto en el (cuadro)**. **Quitar el salto** deja esa pose como está y hace que los cuadros de al lado la acompañen.
+
 ### Golpe
 
 1. Selecciona al que pega y ve al cuadro donde tiene que pegar.
@@ -90,6 +94,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `peso.py`: inercia del torso, la cabeza, los brazos y la cadera.
 - `golpe.py`: el bloque Golpe: preparar, pegar, volver y la reacción del otro.
+- `salto.py`: encuentra y quita saltos de un solo cuadro.
 - `uefn.py` y `esqueletos.py`: la revisión para UEFN y los huesos que espera.
 - `huesos.py`: el dibujo de los huesos anchos.
 - `piso.py`: el círculo que mueve y gira al personaje entero.
