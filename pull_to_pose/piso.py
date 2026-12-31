@@ -99,7 +99,7 @@ def _mover_curvas(arm, bolsa, hueso, mov, cuadro, vecinos):
     if cuadro is None:
         pesos = {t: 1.0 for t in claves}
     else:
-        pesos = {t: reparto.peso(t - cuadro, vecinos) for t in claves if vecinos and .01 < abs(t - cuadro) < vecinos + .99}
+        pesos = {t: reparto.peso(t - cuadro, vecinos) for t in claves if vecinos and .01 < abs(t - cuadro) < reparto.lado(t - cuadro, vecinos) + .99}
         pesos[float(cuadro)] = 1.0
     huesos = ["pelvis", *puente.ancestros(arm)]
     fija = np.eye(3), np.zeros(3)

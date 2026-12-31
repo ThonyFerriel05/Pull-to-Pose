@@ -67,6 +67,14 @@ Esta sección está cerrada, para que no estorbe.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 
+### Poses fijas
+
+El cuadro que jalas queda fijo, con un rombo en la línea de tiempo. Si después jalas otro cuadro, esa pose no se mueve.
+
+- No deja jalar cuadros pegados a una pose fija: ofrece ir más adelante o editar la fija. **Cuadros entre poses** cambia la distancia (6; en 1 se apaga).
+- Un clic en el rombo suelta la pose.
+- El panel muestra el tiempo en segundos.
+
 ### Quitar un salto
 
 Si en un cuadro una parte queda en otro lado, el panel dice **Salto en el (cuadro)**. **Quitar el salto** deja esa pose como está y hace que los cuadros de al lado la acompañen.
@@ -94,6 +102,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `peso.py`: inercia del torso, la cabeza, los brazos y la cadera.
 - `golpe.py`: el bloque Golpe: preparar, pegar, volver y la reacción del otro.
+- `fijas.py`: las poses fijas y la distancia entre ellas.
 - `salto.py`: encuentra y quita saltos de un solo cuadro.
 - `uefn.py` y `esqueletos.py`: la revisión para UEFN y los huesos que espera.
 - `huesos.py`: el dibujo de los huesos anchos.

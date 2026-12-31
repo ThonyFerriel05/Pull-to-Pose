@@ -31,7 +31,13 @@ def curvas(arm, huesos):
     return r
 
 
+def lado(distancia, vecinos):
+    """vecinos: un numero, o (hacia atras, hacia adelante)."""
+    return vecinos if not isinstance(vecinos, tuple) else vecinos[0] if distancia < 0 else vecinos[1]
+
+
 def peso(distancia, vecinos):
+    vecinos = lado(distancia, vecinos)
     return .5 + .5 * math.cos(math.pi * min(1.0, abs(distancia) / (vecinos + 1)))
 
 
@@ -42,8 +48,8 @@ def cuadros(cv, cuadro, vecinos):
         for ejes in canales.values():
             for f in ejes.values():
                 for k in f.keyframe_points:
-                    d = abs(k.co.x - cuadro)
-                    if .01 < d < vecinos + .99:
+                    d = k.co.x - cuadro
+                    if .01 < abs(d) < lado(d, vecinos) + .99:
                         r.add(round(k.co.x, 3))
     return sorted(r)
 
@@ -70,7 +76,7 @@ def poner(arm, v):
 
 def preparar(arm, huesos, cuadro, vecinos):
     """Se llama ANTES de guardar la clave nueva: anota como estaban los vecinos."""
-    if vecinos < 1:
+    if (max(vecinos) if isinstance(vecinos, tuple) else vecinos) < 1:
         return None
     cv = curvas(arm, huesos)
     arriba = puente.ancestros(arm) if "pelvis" in huesos else []

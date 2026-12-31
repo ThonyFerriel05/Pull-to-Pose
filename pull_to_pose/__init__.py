@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso, uefn, huesos, salto
+from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso, uefn, huesos, salto, fijas
 from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
@@ -96,6 +96,16 @@ def aviso_agarre(r, ini, fin):
     lados, a, b = r
     t = "Agarrado del cuadro %d al %d" % (a, b)
     return t + (". Mas lejos no llega" if a > ini or b < fin else "")
+
+
+def muy_pegado(op, context, arm):
+    """Avisa y devuelve True si este cuadro esta demasiado cerca de una pose fija."""
+    t = context.scene.frame_current
+    f = fijas.pegada(arm, t)
+    if f is None:
+        return False
+    op.report({"WARNING"}, "Muy pegado a tu pose del %d. Ve al %d, o edita el %d" % (f, fijas.siguiente(arm, t), f))
+    return True
 
 
 def se_ve_seguro(n, fj):
@@ -359,6 +369,10 @@ def dibujar():
     pr = context.window_manager.pull_to_pose
     if E.sobre and E.sobre[0] == "piso":
         blf.draw(0, "%s a %s entero: %s.   Esc cancela." % ("Gira" if E.sobre[1][1] == "girar" else "Mueve", E.sobre[1][0], "toda la animaci\u00f3n" if pr.piso == "TODA" else "solo este cuadro"))
+    elif fijas.pegada(personaje(), context.scene.frame_current) is not None:
+        t = context.scene.frame_current
+        blf.color(0, 1, .65, .25, 1)
+        blf.draw(0, "Muy pegado a tu pose del %d. Ve al %d para la siguiente." % (fijas.pegada(personaje(), t), fijas.siguiente(personaje(), t)))
     else:
         blf.draw(0, "Esc cancela" if E.jalando else "Jala un punto o el cuerpo.   Cuadrito blanco = esa parte no se mueve.")
     gpu.state.blend_set("NONE")
@@ -519,6 +533,8 @@ class POSAR_OT_jalar(bpy.types.Operator):
             return {"CANCELLED"}
         if context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
+        if muy_pegado(self, context, arm):
+            return {"CANCELLED"}
         self.xy0, self.movio, self.eje = xy, False, None
         E.piso = False
         Mi = arm.matrix_world.inverted()
@@ -623,7 +639,10 @@ class POSAR_OT_jalar(bpy.types.Operator):
             else:
                 self.a.terminar()
             n, cuadro = context.window_manager.pull_to_pose.vecinos, context.scene.frame_current
-            antes = reparto.preparar(arm, C.CUERPO, cuadro, n)
+            giro = float(np.linalg.norm(C.log_rot(np.swapaxes(self.a.s.B0, 1, 2) @ self.a.B), axis=1).max())
+            lados = fijas.alcance(arm, cuadro, n, giro, crecer=not self.contacto and not (self.choque and self.choque.toco))
+            n = min(n, max(lados))
+            antes = reparto.preparar(arm, C.CUERPO, cuadro, lados)
             self.mostrar(arm)
             otro = self.otro()
             if otro:
@@ -638,13 +657,15 @@ class POSAR_OT_jalar(bpy.types.Operator):
             puente.clavar(arm, cuadro)
             if self.contacto:
                 self.contacto.clavar(arm, cuadro)
-            reparto.repartir_cuerpo(arm, self.a, antes, cuadro, n)
+            reparto.repartir_cuerpo(arm, self.a, antes, cuadro, lados)
+            fijas.fijar(arm, cuadro)
             if self.contacto:
                 otro, sigue = bpy.data.objects[self.contacto.otro], context.window_manager.pull_to_pose.seguir
                 agarro = self.contacto.modo == "AGARRA" and self.contacto.estado == "AGARRA" and sigue > 0
-                self.contacto.vecinos(arm, otro, cuadro, n, agarro)
+                self.contacto.vecinos(arm, otro, cuadro, min(lados), agarro)
                 if agarro:
-                    fin = max(cuadro, min(cuadro + sigue, max(context.scene.frame_end, cuadro)))
+                    tope = min((f for f in fijas.lista(arm) if f > cuadro), default=cuadro + sigue + 1) - 1
+                    fin = max(cuadro, min(cuadro + sigue, tope, max(context.scene.frame_end, cuadro)))
                     r = agarre.sostener(arm, otro, [self.contacto.m.lado], cuadro, cuadro, fin, clavados(arm))
                     if r:
                         self.report({"INFO"}, aviso_agarre(r, cuadro, fin))
@@ -654,6 +675,9 @@ class POSAR_OT_jalar(bpy.types.Operator):
             if suyas:                                   # las manos del otro que lo tenian agarrado van con el
                 agarre.seguir_manos(cuerpos, arm, suyas)
                 context.scene.frame_set(cuadro)
+            x = fijas.muy_rapido(arm, cuadro)
+            if x:
+                self.report({"INFO"}, "Es un movimiento grande para %d cuadros: queda r\u00e1pido. Con %d se ver\u00eda m\u00e1s suave" % x)
             return self.cerrar(context, {"FINISHED"})
         if event.type == "TIMER" and self.movio and not (self.a.quieto and (self.choque is None or self.choque.quieto) and (self.contacto is None or self.contacto.quieto)) and self.ticks < 40 and time.perf_counter() - self.ultimo > .045:
             self.ticks += 1
@@ -723,6 +747,8 @@ class POSAR_OT_piso(bpy.types.Operator):
             return {"PASS_THROUGH"}
         if context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
+        if context.window_manager.pull_to_pose.piso != "TODA" and muy_pegado(self, context, bpy.data.objects[b[1][0]]):
+            return {"CANCELLED"}
         E.sobre, E.piso, E.elegido = b, True, None
         self.quien, self.modo = b[1]
         o = bpy.data.objects[self.quien]
@@ -784,10 +810,12 @@ class POSAR_OT_piso(bpy.types.Operator):
         pelea.asentar(sc)                               # lo que se retoco antes queda guardado en la animacion de la que parten los bloques
         if not toda:
             pelea.primera_clave(o, c)
-        if not piso.mover(o, self.centro, self.corrido, self.giro, None if toda else c, pr.vecinos):
+        if not piso.mover(o, self.centro, self.corrido, self.giro, None if toda else c, None if toda else fijas.alcance(o, c, pr.vecinos, crecer=False)):
             piso.mostrar(o, self.antes, piso.cambio(self.centro, self.corrido, self.giro))      # sin animacion: solo cambia de lugar
         else:
             sc.frame_set(c)
+            if not toda:
+                fijas.fijar(o, c)
         for b in sc.pull_to_pose_pelea:                 # si estaba en un agarre, los dos se vuelven a acomodar
             if o in (b.quien, b.a_quien) and (toda or b.desde - pelea.LLEGA - pr.vecinos <= c <= b.hasta + pelea.SUELTA + pr.vecinos):
                 pista._pendiente(b, context)
@@ -844,7 +872,8 @@ class POSAR_OT_dedo(bpy.types.Operator):
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
             if not self.movio:
                 return {"CANCELLED"}
-            giros, cuadro, n = self.d.giros(), context.scene.frame_current, context.window_manager.pull_to_pose.vecinos
+            giros, cuadro = self.d.giros(), context.scene.frame_current
+            n = fijas.alcance(arm, cuadro, context.window_manager.pull_to_pose.vecinos, crecer=False)
             antes = reparto.preparar(arm, list(giros), cuadro, n)
             for h in giros:
                 puente.clave_giro(arm.pose.bones[h], cuadro)
@@ -901,7 +930,7 @@ class POSAR_OT_dedos(bpy.types.Operator):
             bpy.ops.ed.undo_push(message="Antes de posar")
             E.cuadro = cuadro
             arm = personaje()
-        giros, vecinos = dedos.calcular(arm, self.lado, self.forma), context.window_manager.pull_to_pose.vecinos
+        giros, vecinos = dedos.calcular(arm, self.lado, self.forma), fijas.alcance(arm, cuadro, context.window_manager.pull_to_pose.vecinos, crecer=False)
         antes = reparto.preparar(arm, list(giros), cuadro, vecinos)
         for n, q in giros.items():
             puente.poner_giro(arm.pose.bones[n], q)
@@ -1067,6 +1096,10 @@ class PosarAjustes(bpy.types.PropertyGroup):
         name="Cuadros a cada lado", default=5, min=0, max=60,
         description="Reparte cada arreglo en las claves vecinas, cada vez mas suave, para que no se note un salto. "
                     "En 0 cambia solo el cuadro actual")
+    separacion: bpy.props.IntProperty(
+        name="Cuadros entre poses", default=6, min=1, max=60, update=al_cambiar,
+        description="Lo m\u00ednimo que tiene que haber entre dos poses hechas a mano, para que el movimiento no salga demasiado r\u00e1pido. "
+                    "En 1 se puede posar en cualquier cuadro")
     toque: bpy.props.EnumProperty(
         name="Al tocar al otro", default="EMPUJA", update=al_cambiar,
         items=(("EMPUJA", "Empuja", "Lo que jalas empuja al otro personaje y le guarda sus propias claves"),
@@ -1131,6 +1164,7 @@ class POSAR_PT_panel(bpy.types.Panel):
         if yo and not puente.huesos_que_faltan(yo):
             c.prop(p, "huesos", icon="BONE_DATA", toggle=True)
         if not calcula:
+            fijas.panel(c, context, yo)
             salto.panel(c, context, yo)
         if E.activo and E.elegido in ("mano_l", "mano_r"):
             lado = E.elegido[-1]
@@ -1196,6 +1230,7 @@ class POSAR_PT_panel(bpy.types.Panel):
         t, k = c.panel("posar_tramo", default_closed=True)
         t.label(text="Arreglar varios cuadros")
         if k:
+            k.prop(p, "separacion")
             k.prop(p, "vecinos", text="Suavizar a cada lado")
             f = k.row(align=True)
             for x in ("desde", "hasta"):
@@ -1235,6 +1270,7 @@ def register():
         poll=lambda s, o: o.type == "ARMATURE" and o.name != E.arm)
     pista.register()
     uefn.register()
+    fijas.register()
     bpy.app.handlers.load_pre.append(al_abrir)
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -1248,6 +1284,7 @@ def register():
 
 def unregister():
     apagar()
+    fijas.unregister()
     uefn.unregister()
     pista.unregister()
     for km, k in TECLAS:

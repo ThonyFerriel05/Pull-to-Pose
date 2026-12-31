@@ -4,10 +4,9 @@ from types import SimpleNamespace
 import bpy
 import numpy as np
 from mathutils import Quaternion
-from . import cuerpo as C, puente, reparto
+from . import cuerpo as C, puente, reparto, fijas
 
 GRADOS = 22                     # menos que esto no se nota como salto
-HASTA = 14                      # cuadros por lado, como mucho
 
 
 def _angulo(a, b):
@@ -59,11 +58,12 @@ def suavizar(arm, t, huesos, vecinos, fijos):
         j = e.id[h]
         B0[j] = B1[j] @ np.array((b.inverted() @ (a.slerp(c if a.dot(c) >= 0 else -c, .5))).to_matrix())
         grande = max(grande, min(d.angle, 2 * math.pi - d.angle))
-    n = min(HASTA, max(vecinos, math.ceil(grande * math.pi / 2 / math.radians(18)) - 1))     # mas grande el salto, mas cuadros para llegar
+    n = fijas.alcance(arm, t, vecinos, grande)             # mas grande el salto, mas cuadros para llegar
     antes = reparto.preparar(arm, C.CUERPO, t, n)
     a = SimpleNamespace(e=e, s=SimpleNamespace(t0=t1, B0=B0), t=t1, B=B1, fijos=fijos)
     puente.clavar(arm, t)
     reparto.repartir_cuerpo(arm, a, antes, t, n)
+    fijas.fijar(arm, t)
     return n
 
 
@@ -93,7 +93,7 @@ class POSAR_OT_suavizar(bpy.types.Operator):
         n = suavizar(arm, t, hs, max(1, context.window_manager.pull_to_pose.vecinos), pies)
         context.scene.frame_set(t)
         refrescar()
-        self.report({"INFO"}, "Listo: del cuadro %d al %d ahora acompa\u00f1an al %d" % (t - n, t + n, t))
+        self.report({"INFO"}, "Listo: del cuadro %d al %d ahora acompa\u00f1an al %d" % (t - n[0], t + n[1], t))
         return {"FINISHED"}
 
 
