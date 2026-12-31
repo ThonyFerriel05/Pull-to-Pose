@@ -13,30 +13,38 @@ No necesita internet, tarjeta gráfica ni instalar nada más.
 
 ## Usar
 
-1. Selecciona el personaje y aprieta **Posar** (tecla N, pestaña "Posar").
+1. Selecciona el personaje y aprieta **Posar** (tecla N, pestaña "Posar"). Arriba del panel, una línea te dice qué hacer en cada momento.
 2. Jala un punto o el cuerpo. Al soltar se guarda la clave en el cuadro actual.
-3. El cuadrito junto a cada parte la fija (lleno) o la suelta (vacío). En manos y pies se ve siempre; en cabeza, pecho, cadera, hombros, codos y rodillas aparece al pasar el mouse. También se puede desde el panel, con **Clavar todo** y **Soltar todo**.
-4. Haz clic en una mano, un pie, la cabeza o la cadera para ver los aros de giro.
-5. Los botones Puño, Abierta y Relajada acomodan los dedos.
-6. **Repartir el arreglo** suaviza cada cambio en los cuadros vecinos que ya tienen clave, para corregir animaciones sin que se note un salto. En 0 cambia solo el cuadro actual.
-7. **Al tocar al otro**: si hay otro personaje en la escena, elige qué pasa cuando lo tocas. Un cartel junto a la mano lo muestra mientras jalas.
-   - **Empuja**: lo mueve y le crea sus propias claves. **Vuelve en** es lo que tarda en regresar a su animación, y **Quitar los empujones** la deja como era.
-   - **Resbala**: la mano no entra, pasa por encima de su piel.
-   - **Agarra**: la mano se abre al acercarse, la palma se apoya, los dedos se cierran hasta tocarlo y el pulgar va del otro lado.
-   - **Atraviesa**: no choca, pero avisa cuando la mano está adentro.
-8. **Sigue agarrado**: después de agarrar, la mano queda pegada a esa parte del otro durante esos cuadros, aunque ya haya claves. El cuerpo la acompaña y al final suelta de a poco.
-9. **Tramo de cuadros**: elige **Desde** y **Hasta** (el gotero usa el cuadro actual) y después:
-   - **Mantener agarrado**: lo que la mano toca en este cuadro sigue agarrado en todo el tramo.
-   - **Acomodar las manos** / **No atravesar**: arregla las dos manos cuadro por cuadro.
-   - **Limpiar claves**: deja solo la pose del principio, la del final y la actual, para posar tranquilo.
-   - **Dar peso**: el cuerpo se atrasa al arrancar, se pasa al frenar y se acomoda. Los pies apoyados y las manos agarradas no se mueven.
-10. **Dedos**: haz clic en una mano y acércate. Aparece un punto en cada punta: jálalo y el dedo se dobla, se estira o se abre.
-11. **Pista de pelea**: no hace falta tener claves. Ponte en el cuadro en que tu personaje agarra y aprieta **Agarra cuello**. La mano va sola al cuello, los dedos se cierran y el otro reacciona. Debajo de las claves, en el editor **Dope Sheet**, aparece un bloque verde:
-   - Arrástralo para cambiar cuándo pasa, o jala una punta para que dure más o menos. Al soltar se recalculan los dos personajes: verás el avance, y con Esc lo cancelas. Solo se calcula lo que cambió.
-   - **Resistencia**: en 0 el otro cuelga sin fuerza; desde 30 se lleva una mano a tu brazo, y desde 60 las dos.
-   - **Lo jala**: si queda lejos, cuánto se acerca el otro en vez de estirarte tú.
-   - **Girar alrededor** y **Subir o bajar** corren la mano sobre el cuello.
-   - Lo que retocas a mano se conserva al recalcular. **Quitar bloque** deja la animación como estaba.
+3. **Para agarrar del cuello**: lleva una mano al cuello del otro. Cuando el aro se pone verde, suelta. La mano se acomoda sola, los dedos se cierran y el otro reacciona. No hace falta tener claves. También puedes usar el botón **Agarra cuello**.
+4. En el editor **Dope Sheet** aparece un bloque verde. Arrástralo para cambiar cuándo pasa, o jala una punta para que dure más o menos.
+5. **Resistencia** es cuánta fuerza hace el otro: en 0 cuelga; desde 30 se lleva una mano a tu brazo, y desde 60 las dos. Debajo eliges con qué mano agarra.
+6. Cuando cambias algo, la pelea se actualiza sola. Verás el avance, y con Esc lo cancelas. Lo que retocas a mano se conserva. El tacho de basura quita el agarre y deja la animación como estaba.
+7. Haz clic en una mano y aparecen **Puño**, **Abierta** y **Relajada**. Si te acercas, verás un punto en cada dedo: jálalo para doblarlo, estirarlo o abrirlo.
+8. El cuadrito junto a cada parte la fija (lleno) o la suelta (vacío). Los aros giran la parte elegida.
+
+### Ajustes de este agarre
+
+- **Agarra en** y **Suelta en**: los cuadros en que empieza y termina.
+- **Lo jala**: si queda lejos, cuánto se acerca el otro en vez de estirarte tú.
+- **Girar alrededor** y **Subir o bajar** corren la mano sobre el cuello.
+
+### Más opciones
+
+Esta sección está cerrada, para que no estorbe.
+
+- **Al tocar al otro**: qué pasa cuando lo tocas al posar.
+  - **Agarrar al soltar en el cuello**: apágalo si quieres acercar la mano sin que agarre.
+  - **Empuja**: lo mueve y le crea sus propias claves. **Vuelve en** es lo que tarda en regresar a su animación, y **Quitar los empujones** la deja como era.
+  - **Resbala**: la mano no entra, pasa por encima de su piel.
+  - **Agarra**: la palma se apoya y los dedos se cierran hasta tocarlo. **Sigue agarrado** es cuántos cuadros queda pegada.
+  - **Atraviesa**: no choca, pero avisa cuando la mano está adentro.
+- **Partes fijas**: lo mismo que los cuadritos, con **Clavar todo** y **Soltar todo**.
+- **Arreglar varios cuadros**: elige **Desde** y **Hasta** (el gotero usa el cuadro actual).
+  - **Suavizar a cada lado** reparte cada cambio en las claves vecinas. En 0 cambia solo el cuadro actual.
+  - **Mantener agarrado**: lo que la mano toca en este cuadro sigue agarrado en todo el tramo.
+  - **Acomodar las manos** / **No atravesar**: arregla las dos manos cuadro por cuadro.
+  - **Limpiar claves**: deja solo la pose del principio, la del final y la actual.
+  - **Dar peso**: el cuerpo se atrasa al arrancar, se pasa al frenar y se acomoda.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 

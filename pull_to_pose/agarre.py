@@ -45,6 +45,13 @@ class Campo:
         r.V, r.N, r.suave, r.huesos, r.parte = self.V[q], self.N[q], self.suave, self.huesos, self.parte[q]
         return r
 
+    def solo(self, partes):
+        """Solo la piel de esos huesos."""
+        r = Campo.__new__(Campo)
+        q = np.isin(self.parte, list(partes))
+        r.V, r.N, r.suave, r.huesos, r.parte = self.V[q], self.N[q], self.suave, self.huesos, self.parte[q]
+        return r
+
     def mide(self, P):
         """Distancia a la piel de cada punto (negativa = adentro) y hacia donde se sale."""
         if len(self.V) < 8:

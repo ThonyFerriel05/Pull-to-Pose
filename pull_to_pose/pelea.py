@@ -21,6 +21,7 @@ from .arrastre import quieto
 BASE, HECHA = "pull_to_pose_base", "pull_to_pose_hecha"     # nombres de las acciones guardadas, anotados en la accion viva
 CIERRE = 3                                                  # a cuantos cuadros de un tramo se vuelve a la animacion base
 LLEGA, SUELTA, TARDA = 10, 9, 5                             # cuadros para llegar, para soltar, y lo que tarda el otro en reaccionar
+AFINA = 2                                                   # cuantos agarres se prueban tambien un poco corridos
 ZONAS = {"CUELLO": ("neck_01", "head")}                     # zona: (hueso del que cuelga la mano, hueso donde termina)
 CADENA = ("clavicle", "upperarm", "lowerarm", "hand")
 
@@ -341,17 +342,20 @@ def _arrimar(m, campo, R, p, hacia, tope=.4):
     return p
 
 
-def _nota(m, campo, R, p, G):
-    """Que tan bien queda cerrada la mano: cerca de la piel en todos los tramos, y sin meterse. Mas chico es mejor."""
+def _nota(m, campo, R, p, G, propia=None):
+    """Que tan bien queda cerrada la mano: cerca de la piel en todos los tramos, y sin meterse. Mas chico es mejor.
+    propia: la piel de la parte que se quiere agarrar; tocar otra cosa (el hombro, la mandibula) no cuenta como agarrar."""
+    propia = campo if propia is None or len(propia.V) < 8 else propia
     raiz, lejos, hondo = m._raices(R, p, G), [], 0.0
     for d in m.dedos:
         Rp, pp = raiz[d[0]]
         for n in d:
             L = m.hay[n]
             pp, Rp = pp + Rp @ L[:3, 3], Rp @ L[:3, :3] @ G[n]
-            s = float(campo.mide(m.puntos[n] @ Rp.T + pp)[0].min())
-            hondo = max(hondo, -s)
-            lejos.append(min(max(s, 0), .05) * (1.6 if d[0].startswith("thumb") else 1.0))
+            P = m.puntos[n] @ Rp.T + pp
+            hondo = max(hondo, -float(campo.mide(P)[0].min()))
+            s = float(propia.mide(P)[0].min())
+            lejos.append(min(max(s, 0), .08) * (1.6 if d[0].startswith("thumb") else 1.0))
     return float(np.mean(lejos)) * 40 + max(0.0, hondo - .004) * 60
 
 
@@ -395,6 +399,7 @@ def buscar(m, campo, a, b, hombro, alturas=(.4, .6), suyo=None, arriba=None, pru
     s = hombro - c0
     s = _unit(s - (s @ u) * u)
     campo = campo.cerca(c0, largo / 2 + m.radio + .2)
+    propia = campo.solo(suyo) if suyo is not None else None
     if suyo is not None:                                # donde esta la piel de la parte que se agarra, segun de que lado se mire
         q = np.isin(campo.parte, list(suyo))
         V = campo.V[q] - a
@@ -436,25 +441,36 @@ def buscar(m, campo, a, b, hombro, alturas=(.4, .6), suyo=None, arriba=None, pru
         p = _arrimar(mm, campo, R, q, n)
         return R, p, max(0.0, float((p - q) @ fuera))     # lo ultimo: cuanto la aparta lo que haya al lado
 
-    ops = []
-    for ang in np.radians((-120, -90, -60, -30, 0, 30, 60, 90, 120)):
-        for alza in np.radians((-35, 0, 35)):
-            for sg in (1, -1):
-                for h in alturas:
-                    R, p, tapa = lugar(ang, alza, sg, h, ligera)
-                    brazo = _unit(p - hombro)
-                    doblez = math.acos(max(-1, min(1, float(R[:, 1] @ brazo))))
-                    costo = 1.1 * max(0.0, doblez - .6) ** 2 + .35 * (1 - float((R @ pul) @ arriba)) + .15 * abs(ang) + 1.2 * float(np.linalg.norm(p - hombro)) + 12 * tapa
-                    ops.append((costo, ang, alza, sg, h, R, p))
-    ops.sort(key=lambda x: x[0])
-    mejores = []
-    for costo, ang, alza, sg, h, R, p in ops[:26]:
+    def facil(ang, alza, sg, h):
+        R, p, tapa = lugar(ang, alza, sg, h, ligera)
+        brazo = _unit(p - hombro)
+        doblez = math.acos(max(-1, min(1, float(R[:, 1] @ brazo))))
+        costo = 1.1 * max(0.0, doblez - .6) ** 2 + .35 * (1 - float((R @ pul) @ arriba)) + .15 * abs(ang) + 1.2 * float(np.linalg.norm(p - hombro)) + 12 * tapa
+        return costo, ang, alza, sg, h, R, p
+
+    def cierra(x):
         respirar()
-        G = ligera.agarrar(campo, R, p)
-        mejores.append((costo + _nota(ligera, campo, R, p, G), ang, alza, sg, h, R, p))
-    mejores.sort(key=lambda x: x[0])
+        R, p = x[5], x[6]
+        costo = x[0] + _nota(ligera, campo, R, p, ligera.agarrar(campo, R, p), propia)
+        if propia is not None and len(propia.V) >= 8:       # la palma tambien: si algo la aparta, los dedos no llegan a rodear
+            costo += 18 * min(max(float(propia.mide(ligera.palma @ R.T + p)[0].min()), 0.0), .1)
+        return (costo,) + x[1:]
+
+    ops = sorted((facil(ang, alza, sg, h) for ang in np.radians((-120, -90, -60, -30, 0, 30, 60, 90, 120)) for alza in np.radians((-35, 0, 35))
+                  for sg in (1, -1) for h in alturas), key=lambda x: x[0])
+    mejores = sorted((cierra(x) for x in ops[:26]), key=lambda x: x[0])
+    for i, x in enumerate(mejores[:AFINA]):                 # los mejores se prueban tambien un poco corridos
+        for k in (1.0, .5):
+            y = x
+            for da, dz, dh in ((.26, 0, 0), (-.26, 0, 0), (0, .3, 0), (0, -.3, 0), (0, 0, .15), (0, 0, -.15)):
+                q = cierra(facil(x[1] + da * k, x[2] + dz * k, x[3], min(max(x[4] + dh * k, .15), .85)))
+                y = q if q[0] < y[0] else y
+            x = y
+        mejores[i] = x
     if prueba:
         mejores = sorted(((x[0] + prueba(x[5], x[6]),) + x[1:] for x in mejores[:9]), key=lambda x: x[0])
+    else:
+        mejores.sort(key=lambda x: x[0])
     _c, ang, alza, sg, h, R, p = mejores[0]
     R, p, _t = lugar(ang + corre[0], alza, sg, h + corre[1], m)
     return R, p, _asomar(m, campo, R, p, m.agarrar(campo, R, p))
@@ -1257,7 +1273,7 @@ def asentar(escena):
             _copiar(_bolsa(ac, ident), _bolsa(_guardadas(o)[1], ident))
 
 
-PASOS = (750, 32)
+PASOS = (1100, 32)
 GUARDADO, CABEN = {}, 40                                     # bloques ya calculados: {huella: resultado}
 
 
