@@ -22,6 +22,7 @@ class V:
     tocado = 0.0            # cuando fue la ultima
 
 
+AL_TERMINAR = AL_CANCELAR = None  # los pone uefn.py: que hacer cuando la pelea queda calculada o se cancela
 ESPERA = .6                 # segundos sin tocar nada antes de recalcular solo
 
 
@@ -138,6 +139,8 @@ class Calcula:
         else:
             self.report({"INFO"}, "Listo: la pelea est\u00e1 al d\u00eda")
         self.al_terminar(context)
+        if AL_TERMINAR:
+            AL_TERMINAR(self, context.scene)
 
     def de_una_vez(self, context):
         """Sin ventana (guiones): calcula y espera."""
@@ -168,6 +171,8 @@ class Calcula:
             V.obrero.parar()
             self.soltar(context)
             self.deshacer_cambio(context)
+            if AL_CANCELAR:
+                AL_CANCELAR()
             refrescar()
             self.report({"INFO"}, "Cancelado: la animaci\u00f3n qued\u00f3 como estaba")
             return {"CANCELLED"}
@@ -194,6 +199,8 @@ class Calcula:
         self.soltar(context)
         if error:
             print(error)
+            if AL_CANCELAR:
+                AL_CANCELAR()
             self.deshacer_cambio(context)
             refrescar()
             self.report({"ERROR"}, "No se pudo calcular la pelea; la animaci\u00f3n qued\u00f3 como estaba. El detalle est\u00e1 en la consola")

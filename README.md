@@ -31,6 +31,14 @@ Debajo de cada personaje hay un círculo en el piso; el triángulo muestra hacia
 - Si hay un agarre, los dos se vuelven a acomodar solos.
 - No agrega huesos. Si el personaje tiene una raíz (`root`) animada, mueve esa; si no, la cadera.
 
+### Revisar para UEFN
+
+Este botón mira si la escena está lista para pasar con `pase_uefn`. Revisar no cambia nada.
+
+- Avisa si falta terminar el cálculo, si la escena no va a 30 cuadros por segundo, si un agarre queda cortado, si cambió el tamaño o los huesos, y si hay giros bruscos.
+- El rango y los 30 cuadros se arreglan con un clic. **Ir al cuadro** te lleva a un giro brusco.
+- Si guardas antes de que termine el cálculo, te pide guardar otra vez.
+
 ### Ajustes de este agarre
 
 - **Agarra en** y **Suelta en**: los cuadros en que empieza y termina.
@@ -72,6 +80,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `choque.py`: contacto con el otro personaje, medido sobre su malla, y sus claves.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `peso.py`: inercia del torso, la cabeza, los brazos y la cadera.
+- `uefn.py` y `esqueletos.py`: la revisión para UEFN y los huesos que espera.
 - `piso.py`: el círculo que mueve y gira al personaje entero.
 - `arrastre.py`, `puente.py`, `dedos.py`, `__init__.py`: arrastre, conexión con Blender, dedos e interfaz.
 

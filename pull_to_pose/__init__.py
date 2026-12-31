@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils as V
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
-from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso
+from . import cuerpo as C, puente, dedos, reparto, choque, agarre, peso, pelea, pista, piso, uefn
 from .arrastre import Arrastre, FIJABLES, MIEMBROS
 from .natural import Natural
 
@@ -1135,6 +1135,11 @@ class POSAR_PT_panel(bpy.types.Panel):
             if k:
                 k.enabled = not calcula
                 self.mas(k, context, p)
+        if yo:
+            c.separator()
+            k = c.column()
+            k.enabled = not calcula
+            uefn.panel(k, context)
 
     def mas(self, c, context, p):
         t, k = c.panel("posar_toque", default_closed=True)
@@ -1203,6 +1208,7 @@ def register():
         type=bpy.types.Object, name="Otro personaje", description="A quien empuja tu personaje",
         poll=lambda s, o: o.type == "ARMATURE" and o.name != E.arm)
     pista.register()
+    uefn.register()
     bpy.app.handlers.load_pre.append(al_abrir)
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -1216,6 +1222,7 @@ def register():
 
 def unregister():
     apagar()
+    uefn.unregister()
     pista.unregister()
     for km, k in TECLAS:
         km.keymap_items.remove(k)

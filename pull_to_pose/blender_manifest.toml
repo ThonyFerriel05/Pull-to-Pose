@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "pull_to_pose"
-version = "1.10.0"
+version = "1.11.0"
 name = "Pull to Pose"
 tagline = "Posa el personaje jalando su cuerpo con el mouse"
 maintainer = "Thony"
