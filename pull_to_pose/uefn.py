@@ -73,14 +73,14 @@ def rango(sc, quienes):
     a, b = sc.frame_start, sc.frame_end
     bs = [x for x in sc.pull_to_pose_pelea if x.quien in quienes or x.a_quien in quienes]
     if any(x.desde < 0 for x in bs):
-        return True, "Hay un agarre antes del cuadro 0. Mu\u00e9velo m\u00e1s adelante", None, None
+        return True, "Hay un agarre o golpe antes del cuadro 0. Mu\u00e9velo m\u00e1s adelante", None, None
     if bs:
         # el agarre entero: desde que la mano sale hasta que los dos vuelven
         d, h = max(0, min(x.desde for x in bs) - pelea.LLEGA), max(x.hasta for x in bs) + pelea.SUELTA
         if any(x.desde < a or x.hasta > b for x in bs):
-            return True, "Un agarre queda cortado: solo pasan los cuadros %d a %d" % (a, b), min(a, d), max(b, h)
+            return True, "Un agarre o golpe queda cortado: solo pasan los cuadros %d a %d" % (a, b), min(a, d), max(b, h)
         if d < a or h > b:
-            return False, "La llegada o la salida del agarre queda cortada: pasan los cuadros %d a %d" % (a, b), min(a, d), max(b, h)
+            return False, "El comienzo o el final de un agarre o golpe queda cortado: pasan los cuadros %d a %d" % (a, b), min(a, d), max(b, h)
     fs = [o.animation_data.action.frame_range for o in quienes if o.animation_data.action]
     if fs:
         d, h = max(0, math.floor(min(f[0] for f in fs))), math.ceil(max(f[1] for f in fs))

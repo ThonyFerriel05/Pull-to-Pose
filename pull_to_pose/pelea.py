@@ -232,6 +232,7 @@ class Actor:
         self.cm = [self.R.id[n] for n in self.e.nombres]
         M = np.array(arm.matrix_world)
         self.M, self.Mi = M, np.linalg.inv(M)
+        self.de_puntas = False                          # si pararse en puntas de pie tambien cuenta como apoyarse
 
     def leer(self, t):
         """(cadera, giros, raiz, canales de todos los huesos) de la animacion guardada."""
@@ -298,6 +299,12 @@ class Actor:
             H = np.array([self.M[:3, :3] @ self.e.fk(*self.leer(t)[:2])[1][j] + self.M[:3, 3] for t in mas])
             v = np.linalg.norm(np.gradient(H, axis=0), axis=1) / esc
             f = np.array([(1 - _s((h[2] - alto) / esc / .12 - .4)) * (1 - _s((x - .03) / .06)) for h, x in zip(H, v)])
+            punta = self.arm.data.bones.get("ball" + b[4:])
+            if self.de_puntas and punta:
+                q = np.linalg.inv(self.e.R0[j]) @ (np.array(punta.head_local) - self.e.H0[j])
+                P = np.array([(self.M[:3, :3] @ (H_[j] + R_[j] @ q) + self.M[:3, 3])[2] for R_, H_ in (self.e.fk(*self.leer(t)[:2]) for t in mas)])
+                g = np.array([(1 - _s(((z - punta.head_local.z) / esc - .1) / .1)) * (1 - _s((x - .03) / .06)) for z, x in zip(P, v)])
+                f = np.maximum(f, g)
             f = _liso(f, mas, 1.6)[2:-2]
             for t, x in zip(ts, f):
                 if x > .04:
@@ -1010,7 +1017,7 @@ def agarra(q, yo, el, fps):
     quiere = [] if q["voluntad"] < .3 else [("lowerarm_" + lado, "hand_" + lado, (.35, .55), 5)]
     if q["voluntad"] >= .6:
         quiere.append(("upperarm_" + lado, "lowerarm_" + lado, (.45, .65), 9))
-    usadas = []
+    usadas, tomas = [], []
     for h0, h1, alturas, espera in quiere:
         llega = c0 + espera + 2
         if llega + 4 > c1:
@@ -1019,10 +1026,11 @@ def agarra(q, yo, el, fps):
         if r is None:
             continue
         usadas.append(r)
+        tomas.append((r, h0, llega))
     _acompanar(el, yo, suyas, usadas)
     _despejar(el, yo, [l for l in C.LADOS if l not in usadas], list(range(c0 - n_in, ley[-1] + 1)))
     datos = {"lado": lado, "rel": np.round(rel, 6).tolist(), "dedos": {n: np.round(g, 6).tolist() for n, g in G.items()}, "a_mano": bool(d_mano)}
-    return datos, aviso, (c0 - n_in, ley[-1]), len(usadas)
+    return datos, aviso, (c0 - n_in, ley[-1]), tomas
 
 
 def _defenderse(yo, el, h0, h1, alturas, llega, c1, usadas):
@@ -1051,7 +1059,7 @@ def _defenderse(yo, el, h0, h1, alturas, llega, c1, usadas):
         return None
     _x, l, rel, G = mejor
     j, m = e.id["hand_" + l], yo.manos[l]
-    ts, sale = list(range(llega - n, c1 + 1)), {}
+    ts = list(range(llega - n, c1 + 1))
     X0 = F.huesos[el.R.id[h0]] @ rel
     parche, metas = Parche(m, F, *_marco(X0), G, [el.R.id[h0]]), {}
     justo = {t: _pega(parche.lugar(yo.campo(t, el)), X0) for t in ts}
@@ -1065,13 +1073,26 @@ def _defenderse(yo, el, h0, h1, alturas, llega, c1, usadas):
             metas[t] = _mezcla(R0[j], H0[j], R1, p1, w, -(R1 @ m.cara) * .10 * e.talla * math.sin(math.pi * w))
         else:
             metas[t] = (R1, p1)
-    previa = None
-    for t in [x for x in ts if x >= llega] + [x for x in reversed(ts) if x < llega]:
-        if t == llega - 1:
-            previa = sale[llega][0]
-        sol = _brazo(yo, t, l, *metas[t], previa)
-        previa = (C.log_rot(np.swapaxes(sol.B0, 1, 2) @ sol.B), sol.ang)
-        sale[t] = (previa, sol)
+
+    def seguir(orden, previa=None):
+        r = {}
+        for t in orden:
+            sol = _brazo(yo, t, l, *metas[t], previa)
+            previa = (C.log_rot(np.swapaxes(sol.B0, 1, 2) @ sol.B), sol.ang)
+            r[t] = (previa, sol)
+        return r
+
+    def salto(r):                                       # el giro mas grande del brazo de un cuadro al siguiente
+        js, tt = [e.id[b + l] for b in ("upperarm_", "lowerarm_", "hand_")], sorted(r)
+        B = np.array([r[t][1].B[js] for t in tt])
+        return max((float(np.linalg.norm(C.log_rot(np.swapaxes(x, 1, 2) @ y), axis=1).max()) for x, y in zip(B, B[1:])), default=0.0)
+    quieta = [t for t in ts if t >= llega]
+    sale = seguir(quieta)
+    if salto(sale) > .7:                                # el codo salta a mitad del agarre: se prueba de atras para adelante
+        otra = seguir(quieta[::-1])
+        if salto(otra) < salto(sale):
+            sale = otra
+    sale.update(seguir([t for t in reversed(ts) if t < llega], sale[llega][0]))
     g = _liso(np.array([sale[t][0][0] for t in ts]), ts, 1.0)
     for i, t in enumerate(ts):
         if t < llega:                                   # en el camino importa que sea suave; agarrado, que sea justo
@@ -1277,10 +1298,10 @@ PASOS = (1100, 32)
 GUARDADO, CABEN = {}, 40                                     # bloques ya calculados: {huella: resultado}
 
 
-def _huella(q, yo, el, fps):
+def _huella(q, yo, el, fps, tienen=()):
     """Resume todo lo que entra en el calculo de un bloque. Si no cambio nada de esto, el resultado es el mismo."""
     d = q["datos"] if q["datos"].get("a_mano") else {}
-    h = hashlib.blake2b(json.dumps([{k: v for k, v in q.items() if k != "datos"}, d, fps, yo.arm.name, el.arm.name], sort_keys=True).encode())
+    h = hashlib.blake2b(json.dumps([{k: v for k, v in q.items() if k != "datos"}, d, fps, yo.arm.name, el.arm.name, [(a.arm.name, l, b.arm.name, *r) for a, l, b, *r in tienen]], sort_keys=True).encode())
     for a in (yo, el):
         h.update(a.M.tobytes())
         for t in range(q["desde"] - LLEGA - 14, max(q["hasta"], q["desde"] + 1) + 2 * SUELTA + 15):
@@ -1292,14 +1313,15 @@ def _huella(q, yo, el, fps):
     return h.hexdigest()
 
 
-def _agarra_o_repite(q, yo, el, fps, saber=None):
+def _calcular(q, yo, el, fps, tienen, saber=None):
     """Calcula el bloque, o usa lo que ya estaba calculado si nada de lo suyo cambio. saber(si o no): si hay que calcularlo."""
-    k = _huella(q, yo, el, fps)
+    k = _huella(q, yo, el, fps, tienen)
     if saber:
         saber(k not in GUARDADO)
     if k not in GUARDADO:
         antes = [(dict(a.nuevo), {t: dict(d) for t, d in a.dedos.items()}) for a in (yo, el)]
-        r = agarra(q, yo, el, fps)
+        from .golpe import golpea
+        r = golpea(q, yo, el, tienen) if q["tipo"] == "GOLPE" else agarra(q, yo, el, fps)
         cambios = []
         for a, (nuevo, dedos) in zip((yo, el), antes):
             cambios.append(({t: x for t, x in a.nuevo.items() if nuevo.get(t) is not x}, {t: dict(d) for t, d in a.dedos.items() if t not in dedos or any(dedos[t].get(n) is not g for n, g in d.items())}))
@@ -1317,6 +1339,8 @@ def _agarra_o_repite(q, yo, el, fps, saber=None):
 
 def pasos_de(q):
     """Mas o menos cuantas veces respira el calculo de un bloque. Solo para mostrar el avance."""
+    if q["tipo"] == "GOLPE":
+        return 220 + 2 * max(4, q["hasta"] - q["desde"])
     return PASOS[0] + PASOS[1] * max(4, q["hasta"] - q["desde"])
 
 
@@ -1336,7 +1360,7 @@ class Obra:
         for o in self.usan:
             _guardar(o)
         self.actores = {o: Actor(o, _bolsa(_guardadas(o)[0], _viva(o)[1])) for o in self.usan}
-        self.qs = [{"desde": b.desde, "hasta": b.hasta, "zona": b.zona, "mano": {"IZQ": "l", "DER": "r"}.get(b.mano, ""), "voluntad": b.voluntad / 100,
+        self.qs = [{"tipo": b.tipo, "donde": b.donde, "forma": b.forma, "fuerza": b.fuerza / 100, "aguante": b.aguante / 100, "desde": b.desde, "hasta": b.hasta, "zona": b.zona, "mano": {"IZQ": "l", "DER": "r"}.get(b.mano, ""), "voluntad": b.voluntad / 100,
                     "giro": b.giro, "altura": b.altura / 100, "jala": b.jala / 100, "datos": json.loads(b.datos) if b.datos else {}} for b in self.bs]
         self.parejas = [(self.actores[b.quien], self.actores[b.a_quien]) for b in self.bs]
         self.fps = escena.render.fps / escena.render.fps_base
@@ -1344,10 +1368,15 @@ class Obra:
         self.pesos = [pasos_de(q) if b.pendiente or not GUARDADO else 0 for b, q in zip(self.bs, self.qs)]
 
     def calcular(self):
+        tienen = []                                         # manos que agarran: un golpe no las suelta
         for self.va, (q, (yo, el)) in enumerate(zip(self.qs, self.parejas)):
             def saber(falta, i=self.va, q=q):
                 self.pesos[i] = pasos_de(q) if falta else 0
-            self.salida.append(_agarra_o_repite(q, yo, el, self.fps, saber))
+            r = _calcular(q, yo, el, self.fps, tienen, saber)
+            self.salida.append(r)
+            if q["tipo"] == "AGARRA":
+                tienen.append((yo, r[0]["lado"], el, ZONAS[q["zona"]][0], q["desde"], q["hasta"], True))
+                tienen += [(el, l, yo, h, llega, q["hasta"], False) for l, h, llega in r[3]]
 
     def avance(self, pasos):
         """De 0 a 1. pasos: cuantas veces respiro desde que empezo el bloque de ahora."""

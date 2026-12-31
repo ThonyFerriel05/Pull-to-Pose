@@ -6,9 +6,9 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from . import pelea, puente
 
-ALTO, BORDE = 22, 7                     # pixeles: alto de un bloque y ancho de la punta que se estira
+ALTO, BORDE = 34, 9                     # pixeles: alto de un bloque y ancho de la punta que se estira
 PISO, PISO_MARCAS = 22, 46              # donde empieza la pista; con marcadores va mas arriba, para no taparlos
-COLOR = {"AGARRA": (.18, .62, .34)}
+COLOR = {"AGARRA": (.18, .62, .34), "GOLPE": (.80, .24, .20)}
 DIBUJOS = []
 TECLAS = []
 
@@ -33,6 +33,11 @@ def _pendiente(self, context):
     if not bpy.app.background and not bpy.app.timers.is_registered(_solo):
         bpy.app.timers.register(_solo, first_interval=ESPERA)
     refrescar()
+
+
+def _pendiente_nombre(self, context):
+    nombres(context.scene)
+    _pendiente(self, context)
 
 
 def _solo():
@@ -60,7 +65,8 @@ def _es_personaje(self, o):
 
 
 class Bloque(bpy.types.PropertyGroup):
-    tipo: bpy.props.EnumProperty(name="Tipo", items=(("AGARRA", "Agarra", "Una mano agarra al otro y no lo suelta hasta el final del bloque"),))
+    tipo: bpy.props.EnumProperty(name="Tipo", items=(("AGARRA", "Agarra", "Una mano agarra al otro y no lo suelta hasta el final del bloque"),
+                                                        ("GOLPE", "Golpe", "Uno pega y el otro lo acusa")))
     quien: bpy.props.PointerProperty(type=bpy.types.Object, name="Quien agarra", poll=_es_personaje, update=_pendiente)
     a_quien: bpy.props.PointerProperty(type=bpy.types.Object, name="A quien", poll=_es_personaje, update=_pendiente)
     zona: bpy.props.EnumProperty(name="Zona", items=(("CUELLO", "Cuello", "La mano rodea el cuello"),), update=_pendiente)
@@ -76,6 +82,16 @@ class Bloque(bpy.types.PropertyGroup):
         description="Si queda lejos, cuanto se acerca el otro en vez de estirarse el que agarra")
     giro: bpy.props.FloatProperty(name="Girar alrededor", default=0, min=-3.1416, max=3.1416, subtype="ANGLE", update=_pendiente, description="Corre la mano alrededor del cuello")
     altura: bpy.props.IntProperty(name="Subir o bajar", default=0, min=-60, max=60, subtype="PERCENTAGE", update=_pendiente, description="Corre la mano a lo largo del cuello")
+    donde: bpy.props.EnumProperty(name="D\u00f3nde", default="CABEZA", update=_pendiente_nombre, items=(
+        ("CABEZA", "Cabeza", ""), ("PECHO", "Pecho", ""), ("PANZA", "Panza", "")))
+    forma: bpy.props.EnumProperty(name="C\u00f3mo", default="RECTO", update=_pendiente, items=(
+        ("RECTO", "Recto", "Directo hacia adelante"), ("GANCHO", "Gancho", "Llega de costado"), ("ARRIBA", "Hacia arriba", "Sube desde abajo")))
+    fuerza: bpy.props.IntProperty(
+        name="Fuerza", default=80, min=10, max=150, subtype="PERCENTAGE", update=_pendiente,
+        description="Cuanto gira el que pega y cuanto sacude al otro")
+    aguante: bpy.props.IntProperty(
+        name="Aguante del otro", default=40, min=0, max=100, subtype="PERCENTAGE", update=_pendiente,
+        description="Un cuerpo pesado o firme se mueve menos con el mismo golpe")
     datos: bpy.props.StringProperty()
     pendiente: bpy.props.BoolProperty(default=True)
     lejos: bpy.props.BoolProperty(default=False)
@@ -243,24 +259,19 @@ def contra(context, yo):
 def cubierto(sc, yo, el):
     """Indice del agarre que ya hay en este cuadro entre esos dos, o None."""
     c = sc.frame_current
-    return next((i for i, b in enumerate(sc.pull_to_pose_pelea) if b.quien == yo and b.a_quien == el and b.desde <= c <= b.hasta), None)
+    return next((i for i, b in enumerate(sc.pull_to_pose_pelea) if b.quien == yo and b.a_quien == el and b.tipo == "AGARRA" and b.desde <= c <= b.hasta), None)
 
 
-GUARDA = ("name", "tipo", "quien", "a_quien", "zona", "mano", "desde", "hasta", "voluntad", "jala", "giro", "altura", "datos", "lejos", "pendiente")
+GUARDA = ("name", "tipo", "quien", "a_quien", "zona", "mano", "desde", "hasta", "voluntad", "jala", "giro", "altura", "donde", "forma", "fuerza", "aguante", "datos", "lejos", "pendiente")
 
 
 def nombres(sc):
     for b in sc.pull_to_pose_pelea:
-        b.name = "%s %s" % (dict(AGARRA="Agarra")[b.tipo], dict(CUELLO="cuello")[b.zona])
+        b.name = "Golpe %s" % dict(CABEZA="cabeza", PECHO="pecho", PANZA="panza")[b.donde] if b.tipo == "GOLPE" else "Agarra cuello"
 
 
-class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
-    """Agrega un agarre que empieza en este cuadro: la mano va sola al cuello del otro, y el otro reacciona"""
-    bl_idname = "posar.bloque_nuevo"
-    bl_label = "Agarra cuello"
-    bl_options = {"UNDO", "INTERNAL"}
-    mano: bpy.props.StringProperty(options={"SKIP_SAVE"})           # si la llevaste con el mouse: que mano y a quien
-    a_quien: bpy.props.StringProperty(options={"SKIP_SAVE"})
+class Agrega(Calcula):                                 # sin registrar: si un boton hereda de otro ya registrado, Blender apaga el primero
+    TIPO, DURA = "", 0
 
     @classmethod
     def poll(cls, context):
@@ -277,14 +288,20 @@ class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
         sc = context.scene
         yo = personaje() or buscar_esqueleto(context)
         if yo is None or puente.huesos_que_faltan(yo):
-            self.report({"WARNING"}, "Primero selecciona al personaje que agarra")
+            self.report({"WARNING"}, "Primero selecciona al personaje que %s" % ("pega" if self.TIPO == "GOLPE" else "agarra"))
             return False
         el = bpy.data.objects.get(self.a_quien) if self.a_quien else contra(context, yo)
         if el is None or puente.huesos_que_faltan(el):
-            self.report({"WARNING"}, "Elige a qui\u00e9n agarra")
+            self.report({"WARNING"}, "Elige contra qui\u00e9n")
             return False
         c = sc.frame_current
-        ya = cubierto(sc, yo, el)
+        if self.TIPO == "GOLPE":
+            ya = next((i for i, b in enumerate(sc.pull_to_pose_pelea) if b.tipo == "GOLPE" and b.quien == yo and abs(b.desde - c) < 8), None)
+            if ya is not None:
+                sc.pull_to_pose_bloque = ya
+                self.report({"WARNING"}, "Ya hay un golpe muy cerca de este cuadro. Mu\u00e9velo, o ve 8 cuadros m\u00e1s adelante")
+                return False
+        ya = cubierto(sc, yo, el) if self.TIPO == "AGARRA" else None
         if ya is not None:
             sc.pull_to_pose_bloque = ya
             self.report({"WARNING"}, "En este cuadro ya hay un agarre. Mu\u00e9velo, o ve a otro cuadro para agregar uno nuevo")
@@ -292,7 +309,8 @@ class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
         bpy.ops.ed.undo_push(message="Antes del bloque")
         self.nuevos = [o for o in (yo, el) if pelea.primera_clave(o, c)]      # sin claves: se parte de la pose que se ve
         b = sc.pull_to_pose_pelea.add()
-        b.quien, b.a_quien, b.desde, b.hasta = yo, el, c, c + 24
+        b.tipo = self.TIPO
+        b.quien, b.a_quien, b.desde, b.hasta = yo, el, c, c + self.DURA
         if self.mano:
             b.mano = self.mano
         nombres(sc)
@@ -308,6 +326,26 @@ class POSAR_OT_bloque_nuevo(Calcula, bpy.types.Operator):
             pelea.recalcular(sc)                        # era el primero: no quedan animaciones guardadas
         for o in self.nuevos:
             pelea.sin_claves(o)
+
+
+class POSAR_OT_bloque_nuevo(Agrega, bpy.types.Operator):
+    """Agrega un agarre que empieza en este cuadro: la mano va sola al cuello del otro, y el otro reacciona"""
+    bl_idname = "posar.bloque_nuevo"
+    bl_label = "Agarra cuello"
+    bl_options = {"UNDO", "INTERNAL"}
+    mano: bpy.props.StringProperty(options={"SKIP_SAVE"})           # si la llevaste con el mouse: que mano y a quien
+    a_quien: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    TIPO, DURA = "AGARRA", 24
+
+
+class POSAR_OT_golpe_nuevo(Agrega, bpy.types.Operator):
+    """Agrega un golpe que pega en este cuadro: tu personaje prepara antes, pega aqu\u00ed, y el otro reacciona"""
+    bl_idname = "posar.golpe_nuevo"
+    bl_label = "Golpe"
+    bl_options = {"UNDO", "INTERNAL"}
+    mano: bpy.props.StringProperty(options={"SKIP_SAVE"})           # si la llevaste con el mouse: que mano y a quien
+    a_quien: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    TIPO, DURA = "GOLPE", 22
 
 
 class POSAR_OT_bloque_quitar(Calcula, bpy.types.Operator):
@@ -471,12 +509,12 @@ def dibujar():
             _caja(sh, x, y0, x + a, y1, (1, 1, 1, .85 if V.sobre == (i, q) else .4))
         if V.avance is not None and b.pendiente:
             _caja(sh, x0, y0, x0 + (x1 - x0) * V.avance, y1, (*c, 1))
-        blf.size(0, 12 * s)
+        blf.size(0, 15 * s)
         t = b.name + ("  %d%%  (Esc cancela)" % (100 * V.avance) if V.avance is not None and b.pendiente else "  (sin actualizar)" if b.pendiente else "  (est\u00e1 lejos)" if b.lejos else "")
         blf.enable(0, blf.CLIPPING)
         blf.clipping(0, x0 + a + 3 * s, y0, x1 - a - 2 * s, y1)
         blf.color(0, 1, 1, 1, 1)
-        blf.position(0, max(x0, 0) + a + 6 * s, y0 + 6.5 * s, 0)
+        blf.position(0, max(x0, 0) + a + 6 * s, y0 + 12 * s, 0)
         blf.draw(0, t)
         blf.disable(0, blf.CLIPPING)
         if V.moviendo == i:
@@ -485,7 +523,7 @@ def dibujar():
                 w = blf.dimensions(0, t)[0]
                 sh.bind()
                 _caja(sh, x - w / 2 - 4 * s, y1 + 3 * s, x + w / 2 + 4 * s, y1 + 19 * s, (.05, .05, .07, .95))
-                blf.position(0, x - w / 2, y1 + 7 * s, 0)
+                blf.position(0, x - w / 2, y1 + 6 * s, 0)
                 blf.draw(0, t)
     gpu.state.blend_set("NONE")
 
@@ -585,7 +623,7 @@ class POSAR_UL_bloques(bpy.types.UIList):
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_prop, index):
         f = layout.row()
-        f.label(text=item.name, icon="ERROR" if item.lejos else "VIEW_PAN")
+        f.label(text=item.name, icon="ERROR" if item.lejos else "FORCE_FORCE" if item.tipo == "GOLPE" else "VIEW_PAN")
         f.label(text="%d a %d" % (item.desde, item.hasta))
 
 
@@ -595,6 +633,7 @@ def panel(c, context, yo):
     f = c.row()
     f.scale_y = 1.6
     f.operator("posar.bloque_nuevo", icon="VIEW_PAN")
+    f.operator("posar.golpe_nuevo", icon="FORCE_FORCE")
     bs = sc.pull_to_pose_pelea
     b = elegido(sc)
     if not len(bs):
@@ -605,20 +644,34 @@ def panel(c, context, yo):
         return
     k = c.box().column()
     f = k.row()
-    f.label(text="Del cuadro %d al %d" % (b.desde, b.hasta), icon="ERROR" if b.lejos else "NONE")
+    f.label(text=("Pega en el %d, hasta el %d" if b.tipo == "GOLPE" else "Del cuadro %d al %d") % (b.desde, b.hasta), icon="ERROR" if b.lejos else "NONE")
     f.operator("posar.bloque_quitar", text="", icon="TRASH")
     if b.lejos:
         k.label(text="Est\u00e1 lejos: acerca los cuerpos")
-    k.prop(b, "voluntad", slider=True)
-    k.label(text="Con la mano:")
-    k.row().prop(b, "mano", expand=True)
+    if b.tipo == "GOLPE":
+        k.row().prop(b, "donde", expand=True)
+        k.row().prop(b, "forma", expand=True)
+        k.prop(b, "fuerza", slider=True)
+    else:
+        k.prop(b, "voluntad", slider=True)
+        k.label(text="Con la mano:")
+        k.row().prop(b, "mano", expand=True)
     if V.obrero is None and any(x.pendiente for x in bs):       # solo si cancelaste con Esc o deshiciste
         f = k.row()
         f.alert = True
         f.operator("posar.bloque_calcular", icon="FILE_REFRESH")
     t, k = k.panel("posar_agarre_fino", default_closed=True)
-    t.label(text="Ajustes de este agarre")
-    if k:
+    t.label(text="Ajustes de este golpe" if b.tipo == "GOLPE" else "Ajustes de este agarre")
+    if k and b.tipo == "GOLPE":
+        k.prop(b, "aguante", slider=True)
+        k.label(text="Con la mano:")
+        k.row().prop(b, "mano", expand=True)
+        f = k.row(align=True)
+        f.prop(b, "desde", text="Pega en")
+        f.prop(b, "hasta", text="Se repone en")
+        k.prop(b, "quien", text="Pega")
+        k.prop(b, "a_quien", text="A")
+    elif k:
         f = k.row(align=True)
         f.prop(b, "desde")
         f.prop(b, "hasta")
@@ -631,7 +684,7 @@ def panel(c, context, yo):
             k.operator("posar.bloque_automatico")
 
 
-CLASES = (Bloque, POSAR_OT_bloque_nuevo, POSAR_OT_bloque_quitar, POSAR_OT_bloque_calcular, POSAR_OT_bloque_automatico, POSAR_OT_pista_mirar, POSAR_OT_pista_mover, POSAR_UL_bloques)
+CLASES = (Bloque, POSAR_OT_bloque_nuevo, POSAR_OT_golpe_nuevo, POSAR_OT_bloque_quitar, POSAR_OT_bloque_calcular, POSAR_OT_bloque_automatico, POSAR_OT_pista_mirar, POSAR_OT_pista_mover, POSAR_UL_bloques)
 
 
 def register():

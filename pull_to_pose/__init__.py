@@ -297,6 +297,8 @@ def dibujar():
     region, rv3d = context.region, context.region_data
     if arm is None or rv3d is None or not es_mi_vista(context) or puente.huesos_que_faltan(arm):
         return
+    if context.screen.is_animation_playing and not context.screen.is_scrubbing:
+        return                                          # al reproducir no se dibuja nada: va mas fluido y se ve la animacion
     s = esc(context)
     fj = fijos(arm)
     gpu.state.blend_set("ALPHA")
@@ -466,6 +468,8 @@ class POSAR_OT_modo(bpy.types.Operator):
         E.elegido = E.sobre = E.jalando = E.cuadro = E.contacto = None
         pr = context.window_manager.pull_to_pose
         pr.desde, pr.hasta = sc.frame_start, sc.frame_end
+        if sc.sync_mode == "NONE":                      # si la compu no llega a 30, saltea cuadros en vez de ir en camara lenta
+            sc.sync_mode = "FRAME_DROP"
         E.dibujo = bpy.types.SpaceView3D.draw_handler_add(dibujar, (), "WINDOW", "POST_PIXEL")
         refrescar()
         return {"FINISHED"}

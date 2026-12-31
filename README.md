@@ -67,6 +67,13 @@ Esta sección está cerrada, para que no estorbe.
 
 Esc cancela el arrastre y Ctrl+Z deshace el último.
 
+### Golpe
+
+1. Selecciona al que pega y ve al cuadro donde tiene que pegar.
+2. Aprieta **Golpe**. Prepara unos 10 cuadros antes, pega en ese cuadro y el otro reacciona.
+3. Elige cabeza, pecho o panza; recto, gancho o hacia arriba; y la fuerza. Se vuelve a calcular solo.
+4. Arrastra el bloque rojo para cambiar cuándo pega. También funciona con un agarre puesto.
+
 ## Requisitos
 
 - Blender 5.1 o más nuevo.
@@ -82,6 +89,7 @@ El addon no agrega huesos ni restricciones y no estira los huesos.
 - `choque.py`: contacto con el otro personaje, medido sobre su malla, y sus claves.
 - `agarre.py`: manos que resbalan o agarran sin atravesar, en vivo y por tramo.
 - `peso.py`: inercia del torso, la cabeza, los brazos y la cadera.
+- `golpe.py`: el bloque Golpe: preparar, pegar, volver y la reacción del otro.
 - `uefn.py` y `esqueletos.py`: la revisión para UEFN y los huesos que espera.
 - `huesos.py`: el dibujo de los huesos anchos.
 - `piso.py`: el círculo que mueve y gira al personaje entero.
